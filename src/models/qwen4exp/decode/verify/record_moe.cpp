@@ -81,6 +81,13 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
         // projection weights into L2 while this layer's combine waits
         const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
+        // Ada has no bulk L2 prefetch, so the read-ahead gains nothing there, and its blocks hold SMs while they wait up to
+        // kLazyPfWaitNs a layer for a combine that may itself be waiting for those SMs.
+#if BASALT_CUDA_CC >= 120
+        constexpr bool kLazyReadAhead = true;
+#else
+        constexpr bool kLazyReadAhead = false;
+#endif
         if (lz_next) {
             GdnLazyPf pf;
             {
@@ -121,7 +128,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
-                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf);
+                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, kLazyReadAhead ? &pf : nullptr);
             cudaEventRecord(v_.lz_join_, v_.lz_s_);
             lz_open = true;
         }
