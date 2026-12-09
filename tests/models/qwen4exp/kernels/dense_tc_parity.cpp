@@ -673,7 +673,8 @@ int main(int argc, char** argv) {
     int dev = 0, major = 0;
     cudaGetDevice(&dev);
     cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-    if (major < 9) {
+    const bool ada = major == 8 && basalt::kernels::dense_tc_supported(14, 2560);   // the ring kernel alone: no pairs, no int8 rows
+    if (major < 9 && !ada) {
         std::printf("dense_tc needs thread-block clusters; skipped\n");
         return 77;
     }
@@ -700,13 +701,13 @@ int main(int argc, char** argv) {
     if (!only_bench) {
         if (!pair_only)
             for (const Case& c : CASES)
-                if (match_cases(c.name, parity_pick)) ok = parity(c, s) && ok;
+                if (match_cases(c.name, parity_pick) && !(ada && c.type == 1001)) ok = parity(c, s) && ok;
         const int pairs[][2] = {{0, 6}, {1, 5}, {2, 4}, {3, 6}, {0, 5}, {16, 17}, {3, 17}, {20, 21}, {16, 21}, {1, 17},
                                 {20, 17}, {25, 26}, {25, 4}, {0, 26}, {36, 37}};
         for (const auto& pr : pairs)
-            if (match_cases(CASES[pr[0]].name, parity_pick) || match_cases(CASES[pr[1]].name, parity_pick))
+            if (!ada && (match_cases(CASES[pr[0]].name, parity_pick) || match_cases(CASES[pr[1]].name, parity_pick)))
                 ok = pair_parity(CASES[pr[0]], CASES[pr[1]], s) && ok;
-        if (parity_pick == nullptr) {
+        if (parity_pick == nullptr && !ada) {
             ok = swiglu_down_identity(512, 2048, s) && ok;
             ok = swiglu_down_identity(1024, 4096, s) && ok;
             for (const Case& c : CASES)

@@ -64,7 +64,7 @@ __host__ __device__ constexpr int one_row_stride(int row_bytes) {
 __device__ __align__(4) int8_t dtc_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
                                                 1,    13,   25,  38,  53,  69,  89,  113};
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 __device__ __forceinline__ void mma_k32(int (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0,
                                         uint32_t b1) {
     asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%10,%10,%10};\n"
@@ -376,7 +376,7 @@ __device__ __forceinline__ float dtc_out(float v, const uint8_t* w, int n_out, s
     else return v;
 }
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 // block blk of nblk; smem: smem_bytes<TYPE, S, MT, KS>() bytes, 128-byte aligned: the ring, the warp sums and, for
 // IQ3_S, the codebook
 template<int TYPE, int S, int MT, int KS>
@@ -488,7 +488,7 @@ template<int TYPE, int S, int MT, int KS>
 __global__ void __launch_bounds__(MT * KS * 128) dense_tc_kernel(const uint8_t* __restrict__ w,
                                                                  const uint8_t* __restrict__ x, float* __restrict__ y,
                                                                  int n_in, int n_out, int ncols) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     extern __shared__ __align__(128) uint8_t smem[];
     dense_tc_block<TYPE, S, MT, KS>((int) blockIdx.x, (int) gridDim.x, smem, w, x, y, n_in, n_out, ncols);
 #elif defined(__CUDA_ARCH__)
@@ -1445,8 +1445,10 @@ void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int
 // leave SMs idle, two warp groups per tile taking alternate 512-value halves of 1024.
 template<int TYPE>
 DenseTcLayout layout_of(const void* w, int n_in, int n_out) {
+#if BASALT_CUDA_CC >= 120   // both stage with bulk copies; Ada streams every shape through dense_tc_block's cp.async ring
     if (one_ok<TYPE>(w, n_in, n_out)) return DenseTcLayout::one;
     if (((uintptr_t) w & 15) == 0 && 2 * 16 * (n_in / 256) * Fmt<TYPE>::SB <= 90 * 1024) return DenseTcLayout::tile;
+#endif
     return n_in % 1024 == 0 && (n_out + 15) / 16 < sm_count() ? DenseTcLayout::split2 : DenseTcLayout::split1;
 }
 
@@ -1523,28 +1525,21 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 }  // namespace
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (the mid chain) takes only the device code
 
-// Every kernel above stages its weights with cp.async.bulk completing into an mbarrier, which is sm_90+, and their
-// bodies trap below it. Nothing here may be selected on an older target, and these three predicates are the only
-// doors: dense_proj takes native_mmvq when dense_tc_supported says no (and says so once on stderr), qsa_qproj_half
-// asks dense_tc_supported, and the mid chain asks dense_tc_layout. dense_tc_mask() stays what it is: the mask says
-// which projections *would* use dense_tc, the predicates decide whether this card can.
-//
-// This is the correctness gate, not the port. The base persistent kernel is int8 mma.sync over cp.async staging -
-// both of which Ada has - and only its bulk variants need sm_90. Giving that body an Ada form is the way to bring
-// the fast projections back to a 40-series card; until then Flash-Next decodes on native_mmvq.
+// The whole-tile, one-tile, pair and wide kernels above stage their weights with cp.async.bulk completing into an
+// mbarrier (sm_90+) and trap below it.  The ring kernel (dense_tc_kernel) is int8 mma.sync over 16-byte cp.async, which
+// Ada has: there layout_of picks only its two layouts, and the predicates refuse pairs and the int8-row form.
 #if BASALT_CUDA_CC >= 120
-constexpr bool dense_tc_target_ok = true;
+constexpr bool dense_tc_bulk_ok = true;
 #else
-constexpr bool dense_tc_target_ok = false;
+constexpr bool dense_tc_bulk_ok = false;
 #endif
 
 bool dense_tc_supported(int t, int n_in) noexcept {
-    return dense_tc_target_ok && n_in > 0 && n_in % 512 == 0 &&
+    return n_in > 0 && n_in % 512 == 0 && (dense_tc_bulk_ok || t != kNativeI8Row) &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 21 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
 bool dense_tc_supported(int t, int n_in, int n_out, const void* w) noexcept {
-    if (!dense_tc_target_ok) return false;
     if (w == nullptr || n_out < 1 || ((uintptr_t) w & 3) != 0) return false;
     return dense_tc_supported(t, n_in);
 }
@@ -1618,7 +1613,7 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
 }
 
 bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
-    if (!dense_tc_target_ok) return false;
+    if (!dense_tc_bulk_ok) return false;
     auto ok = [&](int t) {
         return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
     };
