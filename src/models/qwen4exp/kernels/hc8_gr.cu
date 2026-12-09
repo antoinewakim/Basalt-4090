@@ -27,7 +27,11 @@ constexpr int TILE = 8;   // tokens a CTA takes; a wider window runs its tiles s
 constexpr int MAX_HC = 4;
 constexpr int MAX_LR = 512;
 constexpr int G8 = 32;
+#if BASALT_CUDA_CC >= 120
 constexpr int DOWN_ROWS = 4;      // rows per cluster (even)
+#else
+constexpr int DOWN_ROWS = 2;      // rows per CTA: one CTA reads all MAX_HC streams there, so 2 spread a read over the SMs
+#endif
 constexpr int DOWN_THREADS = 256;   // two halves of one stream's columns
 constexpr int UP_THREADS = 256;
 

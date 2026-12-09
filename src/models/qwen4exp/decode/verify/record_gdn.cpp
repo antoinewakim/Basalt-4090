@@ -87,7 +87,13 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     // put in the window
     const bool pair_ok = kernels::dense_tc_pair_supported(wqkv->native_type, wg->native_type, (int) N) &&
                          ((uintptr_t) wqkv->native_data & 15) == 0 && ((uintptr_t) wg->native_data & 15) == 0;
-    const int gdnf = ((!v_.batch_rec_ || pair_ok) && dec_gdn_rec_supported((int) N) && (v_.batch_rec_ || n <= kVerifySegMaxT))
+#if BASALT_CUDA_CC >= 120
+    constexpr bool kClusterRec = true;
+#else
+    constexpr bool kClusterRec = false;   // no dec_gdn_rec: only the split recurrence, with z on its side stream
+#endif
+    const bool rec_ok = kClusterRec || (!v_.batch_rec_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr);
+    const int gdnf = (rec_ok && (!v_.batch_rec_ || pair_ok) && dec_gdn_rec_supported((int) N) && (v_.batch_rec_ || n <= kVerifySegMaxT))
                          ? dec_gdnf_mode() : 0;
     auto rec = [&](const DecRecArgs& ra) {
         if (v_.batch_rec_) dec_gdn_rec_seg(ra, v_.segb_, (size_t) gi * gdn_floats, n, std::min(n, kVerifySegMaxT), cs);
@@ -104,10 +110,10 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
     // qkv and z in one dense_tc_pair launch for every window width, then the
     // one-launch recurrence with the gated norm
-    if (gdnf && !pair_ok)
+    if (kClusterRec && gdnf && !pair_ok)
         note_fallback("GDN qkv + z without dense_tc_pair", wqkv->native_type,
                       wg->native_type);
-    if (gdnf && pair_ok) {
+    if (kClusterRec && gdnf && pair_ok) {
         {
             PdlScope pp(pdl);   // after the hc read or the q8_1 kernel
             kernels::dense_tc_pair(wqkv->native_type, wqkv->native_data, qkv, (int) C,
@@ -129,7 +135,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         out_proj();
         goto gdn_done;
     }
-    const bool pk_z = gdnf_fork && v_.sh_hi_ != nullptr && n <= 2;
+    const bool pk_z = kClusterRec && gdnf_fork && v_.sh_hi_ != nullptr && n <= 2;
     if (pk_z) {   // z at the greatest priority beside qkv, then the one-launch recurrence
         cudaEventRecord(v_.ev_fork_, cs);
         cudaStreamWaitEvent(v_.sh_hi_, v_.ev_fork_, 0);

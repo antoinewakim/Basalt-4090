@@ -114,13 +114,13 @@ void dec_gdn_rec_norm(const DecRecArgs& a, int n_tok, void* stream);
 /// projection (z forked after the q8_1, beside qkv too), then dec_gdn_rec_norm.  Mode 1 is dec_gdn_rec after z, 2 forks
 /// z after qkv.
 ///
-/// Mode 0 is the sequence without the fused recurrence: gdn_conv_l2_multi, gdn_ab_multi, gdn_step_norm_multi. It is
-/// what a build whose target has no thread-block clusters (compute capability 8.9, Ada) runs, and it is what
-/// --exp mid_ada=0 and the older engines run everywhere.  dec_gdn_rec and dec_gdn_rec_seg refuse there.
+/// Mode 0 is the sequence without the fused recurrence: gdn_conv_l2_multi, gdn_ab_multi, gdn_step_norm_multi.  A target
+/// without thread-block clusters (compute capability 8.9, Ada) runs mode 3 where the z projection has a side stream, and
+/// mode 0 elsewhere: dec_gdn_rec and dec_gdn_rec_seg, the cluster forms, refuse there.
 #if BASALT_CUDA_CC >= 120
 inline constexpr int dec_gdnf_mode() { return 3; }
 #else
-inline constexpr int dec_gdnf_mode() { return 0; }
+inline constexpr int dec_gdnf_mode() { return 3; }   // the split recurrence and its norm: neither has a cluster
 #endif
 
 /// history <- the last 3 entries of [history | qkv_0 .. qkv_{n-1}], n = *n_keep (0 leaves it as it was).
