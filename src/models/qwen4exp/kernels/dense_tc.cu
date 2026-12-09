@@ -14,6 +14,7 @@
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/core/device.hpp"
+#include "basalt/core/cuda_cc.hpp"   // BASALT_CUDA_CC: these projections are sm_90 staging
 #include "basalt/kernels/pdl.hpp"
 
 #include <cuda_fp16.h>
@@ -1522,12 +1523,28 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 }  // namespace
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (the mid chain) takes only the device code
 
+// Every kernel above stages its weights with cp.async.bulk completing into an mbarrier, which is sm_90+, and their
+// bodies trap below it. Nothing here may be selected on an older target, and these three predicates are the only
+// doors: dense_proj takes native_mmvq when dense_tc_supported says no (and says so once on stderr), qsa_qproj_half
+// asks dense_tc_supported, and the mid chain asks dense_tc_layout. dense_tc_mask() stays what it is: the mask says
+// which projections *would* use dense_tc, the predicates decide whether this card can.
+//
+// This is the correctness gate, not the port. The base persistent kernel is int8 mma.sync over cp.async staging -
+// both of which Ada has - and only its bulk variants need sm_90. Giving that body an Ada form is the way to bring
+// the fast projections back to a 40-series card; until then Flash-Next decodes on native_mmvq.
+#if BASALT_CUDA_CC >= 120
+constexpr bool dense_tc_target_ok = true;
+#else
+constexpr bool dense_tc_target_ok = false;
+#endif
+
 bool dense_tc_supported(int t, int n_in) noexcept {
-    return n_in > 0 && n_in % 512 == 0 &&
+    return dense_tc_target_ok && n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 21 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
 bool dense_tc_supported(int t, int n_in, int n_out, const void* w) noexcept {
+    if (!dense_tc_target_ok) return false;
     if (w == nullptr || n_out < 1 || ((uintptr_t) w & 3) != 0) return false;
     return dense_tc_supported(t, n_in);
 }
@@ -1601,6 +1618,7 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
 }
 
 bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
+    if (!dense_tc_target_ok) return false;
     auto ok = [&](int t) {
         return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
     };

@@ -286,6 +286,7 @@ template <int DV> __device__ __forceinline__ int value_index(int row, int col) {
     else return row * DV + col;
 }
 
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
 __device__ __forceinline__ void mbar_init(uint64_t* b, unsigned count) {
     asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_addr(b)), "r"(count) : "memory");
 }
@@ -305,6 +306,23 @@ __device__ __forceinline__ void mbar_arrive(uint64_t* b) {
 __device__ __forceinline__ void mbar_arrive_cp_async(uint64_t* b) {
     asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(smem_addr(b)) : "memory");
 }
+#else
+// Ada (sm_89) has no mbarrier.  A slot's two words are counters in the block's shared memory instead: `full` the number
+// of times the producer has filled the slot, `empty` the number of consumer warps that have left it, in all.
+__device__ __forceinline__ void slot_wait(const uint64_t* b, unsigned need) {
+    const volatile unsigned* w = reinterpret_cast<const volatile unsigned*>(b);
+    while (*w < need) {}
+    __threadfence_block();
+}
+__device__ __forceinline__ void slot_publish(uint64_t* b, unsigned count) {   // one lane, after its warp's copies landed
+    __threadfence_block();
+    *reinterpret_cast<volatile unsigned*>(b) = count;
+}
+__device__ __forceinline__ void slot_leave(uint64_t* b) {
+    __threadfence_block();
+    atomicAdd(reinterpret_cast<unsigned*>(b), 1u);
+}
+#endif
 __device__ __forceinline__ unsigned movmatrix_t(unsigned pair) {
     unsigned v;
     asm("movmatrix.sync.aligned.m8n8.trans.b16 %0, %1;" : "=r"(v) : "r"(pair));
@@ -348,7 +366,11 @@ __device__ __forceinline__ void produce(ChunkShared<In, DV>& sm, const In* __res
     const In* vsrc = qkv + 2 * HK * S + head * S + vstart;
     for (int chunk = 0; chunk < chunks; ++chunk) {
         const int slot = chunk % ST;
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
         if (chunk >= ST) mbar_wait(&sm.empty[slot], ((chunk / ST) - 1) & 1);
+#else
+        if (chunk >= ST) slot_wait(&sm.empty[slot], (unsigned) (chunk / ST) * (DV / 8));
+#endif
         Stage<In, DV>& st = sm.stage[slot];
         const uint4* qs = reinterpret_cast<const uint4*>(qsrc + chunk);
         uint4* qd = reinterpret_cast<uint4*>(&st.qk);
@@ -363,8 +385,26 @@ __device__ __forceinline__ void produce(ChunkShared<In, DV>& sm, const In* __res
             const int row = i / PER_ROW, col = (i % PER_ROW) * EL, t = chunk * CK + row;
             cp16(st.value + value_index<DV>(row, col), vsrc + (int64_t) (t < T ? t : 0) * C + col, t < T ? 16 : 0);
         }
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
         mbar_arrive_cp_async(&sm.full[slot]);
+#else
+        // the copies stay one chunk ahead: chunk - 1 has landed, and is published, once this one is issued
+        static_assert(ST >= 2, "the producer holds one unpublished slot");
+        asm volatile("cp.async.commit_group;" ::: "memory");
+        if (chunk > 0) {
+            asm volatile("cp.async.wait_group 1;" ::: "memory");
+            __syncwarp();
+            if (lane == 0) slot_publish(&sm.full[(chunk - 1) % ST], (unsigned) ((chunk - 1) / ST) + 1u);
+        }
+#endif
     }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
+    if (chunks > 0) {
+        asm volatile("cp.async.wait_group 0;" ::: "memory");
+        __syncwarp();
+        if (lane == 0) slot_publish(&sm.full[(chunks - 1) % ST], (unsigned) ((chunks - 1) / ST) + 1u);
+    }
+#endif
 }
 
 __device__ __forceinline__ float2 ld2(const float* p) { return *reinterpret_cast<const float2*>(p); }
@@ -401,7 +441,11 @@ __device__ __forceinline__ void consume(ChunkShared<In, DV>& sm, float* __restri
 #pragma unroll
         for (int i = 0; i < 3; ++i)
             prev[i] = make_float2(__shfl_sync(0xffffffffu, last.x, (5 + i) * 4 + t), __shfl_sync(0xffffffffu, last.y, (5 + i) * 4 + t));
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
         mbar_wait(&sm.full[slot], (chunk / ST) & 1);
+#else
+        slot_wait(&sm.full[slot], (unsigned) (chunk / ST) + 1u);
+#endif
         const Stage<In, DV>& sg = sm.stage[slot];
         const ControlTile& p = sg.control;
         float hist_acc[4] = {}, pred[4] = {};
@@ -459,7 +503,11 @@ __device__ __forceinline__ void consume(ChunkShared<In, DV>& sm, float* __restri
             mma_bf16(st[m], af[0], af[1], af[2], af[3], db0, db1);
         }
         __syncwarp();
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
         if (lane == 0) mbar_arrive(&sm.empty[slot]);
+#else
+        if (lane == 0) slot_leave(&sm.empty[slot]);
+#endif
     }
 #pragma unroll
     for (int m = 0; m < MT; ++m) {
@@ -485,10 +533,16 @@ __global__ void __launch_bounds__((DV / 8 + 1) * 32) gdn_chunk_kernel(float* __r
     if (threadIdx.x == 0) {
 #pragma unroll
         for (int i = 0; i < ST; ++i) {
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
             mbar_init(&sm.full[i], 32);   // the producer's cp.async arrivals
             mbar_init(&sm.empty[i], NC);
         }
         asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+#else
+            sm.full[i] = 0;
+            sm.empty[i] = 0;
+        }
+#endif
     }
     __syncthreads();
     if (warp == NC) produce<In, HV, DV>(sm, qkv, qk, ctl, head, vstart, chunks, T, lane);
