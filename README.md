@@ -151,6 +151,11 @@ Clone to a short path: a long one breaks the CUDA compiler on Windows. Details: 
 - **Some of Basalt's GPU tests do not pass on Ada.** [Which, and why](docs/rtx-4090.md#tests).
 - The other pages in [docs](docs) are Basalt's own. They describe the RTX 50-series version.
 
+## Contributors
+
+- **[antoinewakim](https://github.com/antoinewakim)**: author and maintainer.
+- **[Claude](https://github.com/claude)** (Anthropic): contributor; wrote the Ada port's code through Claude Code.
+
 ## Credits
 
 Nearly all of this is other people's work:
@@ -163,7 +168,6 @@ Nearly all of this is other people's work:
 - **[Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)**: the model, under the
   [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE). No model is included here.
 - **IST Austria DAS Lab**: the GSQ-RCO quantization ([GSQ](https://arxiv.org/abs/2604.18556), [RCO](https://arxiv.org/abs/2605.00649)).
-- The Ada port was written with **Claude Code** (Anthropic), directed by [antoinewakim](https://github.com/antoinewakim).
 
 ## License
 
