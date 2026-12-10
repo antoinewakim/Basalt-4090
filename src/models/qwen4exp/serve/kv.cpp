@@ -710,6 +710,47 @@ bool QfnEngine::df_rings(int b, std::string& e) {
     return false;
 }
 
+// Windows (and WSL2) page GPU memory: past the card's VRAM it evicts this process's allocations for another program's,
+// and a window whose memory is being paged can stop for good (a decode or a prompt that never finishes on the GPU).  The
+// reserve is the room other programs have; when less than three quarters of it are left, the expert cache gives its tail back until
+// the reserve is whole again.  Checked a few times a second between windows.  One card only.
+bool QfnEngine::vram_guard(std::string& e) {
+    if (!basalt::platform::gpu_memory_pages() || kv_floor <= 0 || !stages.empty() || o.batch > 1) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - vram_guard_at_ < std::chrono::milliseconds(200)) return true;
+    vram_guard_at_ = now;
+    if (loan_return_.state.active()) return true;   // the return's slot addresses stay fixed until it lands
+    basalt::core::ExpertCache& xc = xcache;
+    if (!xc.segmented()) return true;
+    const int64_t reserve_b = (int64_t) o.vram_reserve_mib << 20;
+    const int64_t room = read_kv_vram_room(0, reserve_b);   // below zero: what is missing of the reserve
+    if (room > -reserve_b / 4) return true;
+    if (!kv_drain(e)) return false;
+    const KvSide sd = kv_side(0);
+    const int64_t gran = (int64_t) std::max<uint64_t>(basalt::core::vmm::granularity(), 1);
+    const int64_t before_b = xc.mapped_bytes(), before = xc.slots();
+    int64_t keep = std::max<int64_t>(0, (before_b + room) / gran * gran);
+    const int64_t floor = cache_floor_slots();
+    if (xc.slots_after_shrink(keep) < floor) return true;   // the next prompt needs these slots
+    if (const int64_t cand = xc.seg_start_below(before_b); keep > cand && xc.slots_after_shrink(cand) >= floor) keep = cand;
+    if (keep >= before_b) return true;
+    if (kv_keep_routed && !move_routed_below(xc.slots_after_shrink(keep), "VRAM guard", e)) return false;
+    if (!xc.shrink(keep, e)) return false;
+    const int64_t live = xc.slots();
+    for (size_t i = 0; i < host_res.size(); ++i)
+        if (host_res[i] >= live) {
+            sd.evicted->emplace_back((int32_t) i, host_res[i]);
+            host_res[i] = basalt::core::kNotResident;
+        }
+    res_upload();
+    relend();
+    regrow_due_ = true;   // mapped again once the VRAM is free
+    basalt::log::info("basalt serve", "VRAM guard: other programs took %lld MiB of the reserve; the expert cache gives "
+                      "back %lld MiB (%lld -> %lld slots)", (long long) (-room >> 20),
+                      (long long) ((before_b - xc.mapped_bytes()) >> 20), (long long) before, (long long) live);
+    return true;
+}
+
 bool QfnEngine::kv_release(basalt::core::SessionState& s, int64_t cells, std::string& e, bool regrow, bool to_zero) {
     return kv_release_side(kv_side(0), s, cells, e, regrow, to_zero);
 }

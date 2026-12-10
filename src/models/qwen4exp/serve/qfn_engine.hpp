@@ -582,6 +582,9 @@ private:
                          const basalt::core::SessionState* self = nullptr);
     basalt::program::KvCeiling kv_ceiling_side(const KvSide& sd, int64_t cap = -1);
     bool kv_fit(basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink = true, int64_t min_cells = -1);
+    /// Between windows: when other programs have taken most of the VRAM reserve, the expert cache gives its tail back.
+    bool vram_guard(std::string& e);
+    std::chrono::steady_clock::time_point vram_guard_at_{};
     bool kv_release(basalt::core::SessionState& s, int64_t cells, std::string& e, bool regrow = true, bool to_zero = false);
     int64_t slot_cells(const basalt::core::SessionState& u, int64_t positions) const;
     uint64_t row_hash(int t);
