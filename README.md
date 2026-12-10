@@ -1,120 +1,154 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
+# Basalt-4090
 
-Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4** and **GLM-5.3-Flash**. It runs
-on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integrated Blackwell of the DGX Spark and the RTX Spark
-(Arm64, sm_121), with what does not fit in VRAM
-(the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basalt.jgulfo.com](https://basalt.jgulfo.com).
+**An unofficial fork of [Basalt](https://github.com/jesdga95/basalt) 0.7.2, tuned for the NVIDIA GeForce RTX 4090.** It runs
+**Qwen3.8-Flash-Next**, a 125B mixture-of-experts model, on one 24 GB card and 64 GB of RAM, behind an OpenAI- and
+Anthropic-compatible API.
 
-<p align="center"><img src="docs/img/frontend.gif" alt="The Basalt web UI while a reply streams" width="720"></p>
+Official Basalt targets the RTX 50-series (Blackwell). This fork builds its kernels for Ada Lovelace (`sm_89`) and rewrites the ones
+that need Blackwell hardware. It is not affiliated with or endorsed by the Basalt project, NVIDIA or Qwen. **Please report problems with
+this fork here, not to Basalt.**
 
-**Help wanted:** spare Blackwell compute for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
+| | Status |
+|---|---|
+| RTX 4090 (24 GB) | **Developed, tuned and tested on this card** |
+| Other RTX 40-series cards | **Untested.** Same architecture, so they should run, but every choice here was made on a 4090: expect lower speed and possibly problems, above all under 16 GB of VRAM |
+| RTX 50-series | Use [official Basalt](https://github.com/jesdga95/basalt) |
+| RTX 30-series and older, AMD, Intel | Not supported. [Strata](https://github.com/Niko1221/Strata) supports many of these |
+| Qwen3.8-Flash-Next, GSQ-RCO IQ3_XXS | **Tested** |
+| Its other IQ and K-quant packs | Should work, untested |
+| NVFP4 / FP4 / MXFP8 packs, every other model | Not supported in this release |
 
-Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakYWw9G6).
+## Speed
 
-<p align="center">
-  <a href="https://github.com/sponsors/jesdga95"><img src="assets/donate/github.svg" height="44" alt="Sponsor on GitHub"></a>
-  <a href="https://ko-fi.com/jesdga"><img src="assets/donate/kofi.svg" height="44" alt="Support on Ko-fi"></a>
-  <a href="https://paypal.me/jesdga"><img src="assets/donate/paypal.svg" height="44" alt="Donate on PayPal"></a>
-</p>
+RTX 4090 (450 W), Ryzen 9 7950X, 64 GB RAM, Windows 11, CUDA 13.5. Qwen3.8-Flash-Next GSQ-RCO IQ3_XXS, int8 KV, default settings,
+greedy, MTP drafting on. `basalt-bench -r 3`, mean and deviation:
 
-## Requirements
+| Test | Tokens/s |
+|---|---:|
+| Reading a 16K prompt | **4,482** ± 539 |
+| Writing: structured text | **366** ± 2 |
+| Writing: conversation | **176** ± 11 |
+| Writing: prose | **161** ± 4 |
 
-- Linux x86-64 with AVX2, or Windows 10 1903+ x64, with an NVIDIA Blackwell GPU (compute capability 12.0) ([platforms](docs/platforms.md)).
-- Or a DGX Spark or another GB10 machine: Linux Arm64 with its integrated Blackwell GPU (12.1) ([Arm64](docs/arm64.md)).
-- Or an RTX Spark laptop: Windows on Arm with the N1X's integrated Blackwell GPU (12.1) and CUDA 13.4+ ([Arm64](docs/arm64.md#windows-on-arm)).
-- CUDA 13.
-- CMake 3.24+ and Ninja, GCC 13+ (Linux), Python 3.12+, and enough system RAM for the experts that do not fit in VRAM.
-- The prebuilt Linux archives need glibc 2.38 and a libstdc++ with `GLIBCXX_3.4.32` (GCC 13's), so they do not run on Ubuntu 22.04 (glibc 2.35). Build from source or use the container image there ([platforms](docs/platforms.md#release-archives)).
+Writing speed depends on how many drafted tokens are accepted, which depends on the text. Without drafting it is about 105 tokens/s.
 
-## Quick start
+<details>
+<summary><b>Next to other forks' published numbers</b></summary>
 
-Prebuilt Linux and Windows archives for x64 and Arm64 are attached to each
-[release](https://github.com/jesdga95/basalt/releases) ([what they need](docs/platforms.md#release-archives)); otherwise build from source:
+These are copied from each project's README on 10 December 2026. **They were not run side by side**: the cards, models and machines differ,
+so they do not rank the projects.
 
-```sh
-git clone https://github.com/jesdga95/basalt && cd basalt
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=all
-cmake --build build                     # bin/basalt, bin/basalt-bench, bin/basalt-probe, bin/basalt-vision
-                                        # Windows: from an x64 VS 2022 prompt, an Arm64 machine from an Arm64 one
-                                        # ([platforms](docs/platforms.md#building-on-windows))
-                                        # Ninja runs one compile a CPU thread; another generator: [building](docs/building.md#the-generator)
-                                        # -DBASALT_MODELS is required: all, or the ids of the models you want, such as -DBASALT_MODELS=qwen4exp ([building](docs/building.md#building-only-some-models))
-pip install -r requirements.txt
-hf download jesdga/Qwen3.8-Flash-Next-Basalt Qwen3.8-FN-NVFP4-DQ6_K.basalt --local-dir models
+| | Card | Pack | Prompt | Conversation | Structured | Prose |
+|---|---|---|---:|---:|---:|---:|
+| **Basalt-4090** | 4090 | GSQ-RCO IQ3_XXS | **4,482** | 176 | 366 | 161 |
+| [Adamant](https://github.com/nixcat-dev/adamant) | 4090 | GSQ-RCO IQ3_S (larger) | not given | **190** | **372** | **169** |
+| [Basalt-RTX40](https://github.com/FahadAlAlawi/basalt-RTX40) 0.3.5 | 4080 | UD-IQ3_XXS | 2,705 | up to 164 (its best of the three) | | |
+
+</details>
+
+## Quality
+
+Speed work must not change answers. The same 3,000 tokens of text were scored by this fork and by a reference build that keeps Basalt's own
+decode kernels:
+
+| Text | Divergence (KLD) | Same top token | The reference against itself* |
+|---|---:|---:|---:|
+| Conversation | 0.00080 | 98.9% | 0.00086 |
+| Prose | 0.00137 | 98.8% | 0.00120 |
+| Structured | 0.000003 | 100% | 0.000003 |
+
+\* with a different share of the model in VRAM, which Basalt's CPU and GPU round differently. The fork's difference is the size of that
+existing one. How this was measured, and what it does not show: [docs/rtx-4090.md](docs/rtx-4090.md#quality).
+
+## What you need
+
+- **GPU:** RTX 4090, with a current NVIDIA driver (R580 or newer).
+- **RAM:** 64 GB. Close other heavy programs first: the engine holds about 25 GB, page-locked.
+- **Disk:** 80 GB for the model on an NVMe SSD, and 160 GB in all while converting.
+- **Windows** 10 (1903+) or 11, x64. Linux should build too, but is untested here.
+- **[CUDA Toolkit 13](https://developer.nvidia.com/cuda-downloads).**
+- **[Python 3.12](https://www.python.org/downloads/)** or newer.
+- **CPU:** AVX2 (AVX-512 is used when present).
+
+## Install
+
+**1. Get the program.** Download the Windows zip from [Releases](../../releases/latest) and extract it, to a short path such as
+`C:\basalt-4090`. (Or [build it](#build-from-source).)
+
+**2. Install the Python packages.** In that folder:
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
 ```
 
-Put the settings in `basalt_config.json`:
+**3. Get a model,** either way:
 
-```json
-{
-  "version": 2,
-  "models": [{ "model": "models/Qwen3.8-FN-NVFP4-DQ6_K.basalt", "gpu": "0,1", "gpu-mode": "peer", "kv": "int8" }],
-  "engine": { "resident-experts": true },
-  "server": { "port": 8080 }
-}
+- **You already have the GGUF** (from Strata or llama.cpp): convert it. This downloads only the draft layer, 4.9 GB, and leaves your files
+  as they are. The vision file (`mmproj`) is optional and lets the model read pictures.
+
+  ```bat
+  convert-flash-next.bat "D:\models\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf" "D:\models\mmproj-Qwen3.8-Flash-Next-BF16.gguf"
+  ```
+
+- **You have nothing yet:** download a ready-made pack, 88 GB, and set its name in `basalt_config.json`. (Its quantization differs from the
+  one measured above.)
+
+  ```bat
+  .venv\Scripts\pip install huggingface_hub
+  .venv\Scripts\hf download jesdga/Qwen3.8-Flash-Next-Basalt Qwen3.8-FN-UD-IQ3_XXS.basalt --local-dir models
+  ```
+
+**4. Start it:**
+
+```bat
+start-basalt.bat
 ```
 
-```sh
-bin/basalt serve --config basalt_config.json
+Open <http://127.0.0.1:8081> once it says `ready`, about a minute later. The API is at `http://127.0.0.1:8081/v1`.
+
+### If it does not start
+
+| What you see | What to do |
+|---|---|
+| It closes at once with no message | The CUDA 13 libraries are not found. Install the CUDA Toolkit, and start it with `start-basalt.bat`, which looks for them |
+| `no kernel image is available` | The pack is an NVFP4, FP4 or MXFP8 one, or the card is not an RTX 40-series |
+| It runs out of memory | Close other programs, games and engines. Lower `max-context` in `basalt_config.json` |
+| It is much slower than above | Check that nothing else uses the GPU, and that the start log shows 0% of the experts on `file (SSD)` |
+
+## Build from source
+
+Visual Studio 2022 Build Tools (*Desktop development with C++*), CUDA 13, CMake 3.24+ and Ninja:
+
+```bat
+git clone https://github.com/antoinewakim/Basalt-4090 && cd Basalt-4090
+build-4090.bat
 ```
 
-The server listens on 127.0.0.1. Every setting: [configuration](docs/configuration/index.md). More examples:
-[example configurations](docs/configuration/examples.md).
+Clone to a short path: a long one breaks the CUDA compiler on Windows. Details: [docs/rtx-4090.md](docs/rtx-4090.md#building).
 
-## Models
+## Known limits
 
-| Model | Context | Drafter | Images | Pack | Precision |
-|---|---|---|---|---|---|
-| [Qwen3.8-Flash-Next](docs/models/qwen38-flash-next.md) | 262K, longer with YaRN | MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt) | [precision](docs/precision/qwen38-flash-next.md) |
-| [DeepSeek-V4.1-Flash](docs/models/deepseek41.md) | 1M | DSpark | yes | [Hugging Face](https://huggingface.co/jesdga/DeepSeek-V4.1-Flash-1017-Basalt) ([STQ](docs/models/deepseek41.md#community-stq-packs)) | [precision](docs/precision/deepseek41.md) |
-| [Qwen3.8-27B](docs/models/qwen38-27b.md) | 262K | DFlash 2 | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-27B-Basalt) | [precision](docs/precision/qwen38-27b.md) |
-| [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md) | 1M | DFlash 2, MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) | [precision](docs/precision/qwen4-35b-a3b.md) |
-| [Qwen3.6-35B-A3B](docs/models/qwen36-35b-a3b.md) | 262K | MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.6-35B-A3B-Basalt) | [precision](docs/precision/qwen36-35b-a3b.md) |
-| [Hy4-flash](docs/models/hy4-flash.md) | 1M | DFly2 | yes | [Hugging Face](https://huggingface.co/jesdga/Hy4-flash-Basalt) ([hybrids](docs/models/hy4-flash.md#community-hybrid-packs)) | [precision](docs/precision/hy4-flash.md) |
-| [Inkling 2 Mini](docs/models/inkling2.md) | 1M | DSpark | yes | [Hugging Face](https://huggingface.co/jesdga/Inkling-2-Mini-Basalt) | [precision](docs/precision/inkling2.md) |
-| [ERNIE-5.5-Flash](docs/models/ernie55.md) | 1M | DSpark | no | [Hugging Face](https://huggingface.co/florian862-art/ERNIE-5.5-Flash-Preview-Basalt) | [precision](docs/precision/ernie55.md) |
-| [Gemma 4](docs/models/gemma4.md) | 262K | assistant drafter | 26B A4B and 31B | [Hugging Face](https://huggingface.co/jesdga/Gemma-4-Basalt) | [precision](docs/precision/gemma4.md) |
-| [GLM-5.3-Flash](docs/models/glm-5-3-flash.md) | the pack's own | next-n, off by default | no | [convert from Unsloth's GGUFs](docs/models/glm-5-3-flash.md#pack) | [precision](docs/models/glm-5-3-flash.md#against-the-bf16-reference) |
-
-Every model reads documents (PDF, text), and its drafter is on by default unless the table says otherwise.
-
-STQ-Trellis (`v8`) packs use mixed-bitrate per-expert trellis quantization (1.50 to 4.00 bpw) for smaller RAM footprints and lower KLD at matched size; currently supported for DeepSeek-V4.1-Flash (single GPU and two-GPU `--gpu-mode split`), with `--gpu-mode peer` and further models to follow.
-
-All models compared, with each one's context limit, flags and cards: [models](docs/models/index.md).
-
-## Video
-
-Qwen4-35B-A3B, Qwen3.8-Flash-Next and Qwen3.8-27B read video; DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash, Gemma 4 and GLM-5.3-Flash do not. A video is named like an image in a chat message, and needs
-`--vision` and FFmpeg on the machine. Flash-Next decodes frames on the GPU with NVDEC; the 27B decodes them on the CPU.
-How a request names a video, and the limits: [video](docs/running.md#video).
-
-## Documentation
-
-- **Run:** [running](docs/running.md), [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md),
-  [sampling](docs/configuration/sampling.md), [image sources](docs/configuration/image-sources.md),
-  [documents](docs/configuration/documents.md),
-  [diagnostics](docs/configuration/diagnostics.md), [basalt-probe](docs/probe.md), [platforms](docs/platforms.md).
-- **Models:** [models](docs/models/index.md), [Flash-Next](docs/models/qwen38-flash-next.md), [DeepSeek](docs/models/deepseek41.md),
-  [Qwen3.8-27B](docs/models/qwen38-27b.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md), [Qwen3.6-35B-A3B](docs/models/qwen36-35b-a3b.md), [Hy4-flash](docs/models/hy4-flash.md), [Inkling 2 Mini](docs/models/inkling2.md),
-  [ERNIE-5.5-Flash](docs/models/ernie55.md), [Gemma 4](docs/models/gemma4.md),
-  [the `.basalt` file](docs/model-file.md), [file format changes](docs/basalt-file-changelog.md).
-- **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality-suite.md).
-- **Build and develop:** [building](docs/building.md), [adding a model](docs/architecture/adding-a-model.md), [community runs](docs/community.md),
-  [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md).
+- **One night's work.** It passed the tests above, not weeks of use. Expect bugs.
+- **Tested on one PC, with one model.** Everything else is a guess.
+- **The draft layer is untuned.** Packs converted from a GGUF lack the tuned draft layer of Basalt's own packs, which costs writing speed.
+- **Some of Basalt's GPU tests do not pass on Ada.** [Which, and why](docs/rtx-4090.md#tests).
+- The other pages in [docs](docs) are Basalt's own. They describe the RTX 50-series version.
 
 ## Credits
 
-- **Code:** [Strata](https://github.com/Niko1221/Strata), the project Basalt forks (MIT); [Infernix](https://github.com/Wallawalla47/Infernix)
-  (Ian Ranson and contributors, Apache-2.0), whose kernels are adapted; [ggml and llama.cpp](https://github.com/ggml-org/llama.cpp)
-  (MIT); and [NInfer](https://github.com/Neroued/ninfer) (Neroued and contributors, Apache-2.0), whose FP8, int8 and expert
-  kernels are adapted. Licences: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
-- **Models:** [Qwen](https://huggingface.co/Qwen), [DeepSeek](https://huggingface.co/deepseek-ai), [Tencent](https://huggingface.co/tencent) (Hy4-flash), Thinking Machines Lab (Inkling 2 Mini), [Baidu](https://huggingface.co/baidu) (ERNIE-5.5-Flash) and [Google](https://huggingface.co/google) (Gemma 4), under the licences on their cards;
-  [Unsloth](https://huggingface.co/unsloth)'s GGUFs; [NVIDIA](https://huggingface.co/nvidia)'s NVFP4 checkpoints;
-  [QUASAR-QAT](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 27B (Apache-2.0); [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter.
+Nearly all of this is other people's work:
 
-Thank you to everyone who has [contributed](https://github.com/jesdga95/basalt/graphs/contributors) or
-[sponsored](https://github.com/sponsors/jesdga95) the project.
+- **[Basalt](https://github.com/jesdga95/basalt)** by Jesús Gulfo and contributors (MIT): the engine. If you like it,
+  [support its author](https://github.com/sponsors/jesdga95).
+- **[Strata](https://github.com/Niko1221/Strata)** (MIT): the project Basalt forks.
+- **[Infernix](https://github.com/Wallawalla47/Infernix)** (Ian Ranson and contributors, Apache-2.0) and
+  **[ggml / llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT): kernels and formats Basalt adapts.
+- **[Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)**: the model, under the
+  [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE). No model is included here.
+- **IST Austria DAS Lab**: the GSQ-RCO quantization ([GSQ](https://arxiv.org/abs/2604.18556), [RCO](https://arxiv.org/abs/2605.00649)).
+- The Ada port was written with **Claude Code** (Anthropic), directed by [antoinewakim](https://github.com/antoinewakim).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[MIT](LICENSE), as Basalt. Third-party licenses: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

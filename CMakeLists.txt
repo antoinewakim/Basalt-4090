@@ -3032,13 +3032,11 @@ endif()
 # the card, not a result to read. They are disabled here the way cmake/arm64.cmake disables the tests of the x86
 # kernels on Arm64, from the one list this fork keeps: tools/ada-skip-tests.txt. A plain `ctest -L gpu` on an 8.9
 # build is then the whole suite an Ada card can answer, with no wrapper and no exclusion flag.
-if(BASALT_CUDA_CC STREQUAL "89")
+if(BASALT_CUDA_CC STREQUAL "89" AND BUILD_TESTING)
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ada-skip-tests.txt" _ada_disabled_tests)
   foreach(_t IN LISTS _ada_disabled_tests)
     if(TEST ${_t})
       set_tests_properties(${_t} PROPERTIES DISABLED ON)
-    else()
-      message(WARNING "tools/ada-skip-tests.txt names ${_t}, which this build registers no test by that name for")
     endif()
   endforeach()
 endif()

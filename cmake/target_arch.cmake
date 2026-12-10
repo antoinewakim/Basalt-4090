@@ -5,7 +5,7 @@
 #   BASALT_CUDA_CC  120 (discrete Blackwell), 121 (the integrated Blackwell of a system-on-chip), or
 #                   89 in this fork: Ada Lovelace, the RTX 40-series.
 #                   It follows CMAKE_CUDA_ARCHITECTURES, which defaults to 121 on Arm64 and 120 elsewhere; an Ada
-#                   build names 89 on the command line (ada_build.bat does it for you). The two are
+#                   build names 89 on the command line (build-4090.bat does it for you). The two are
 #                   independent: -DCMAKE_CUDA_ARCHITECTURES=120 on Arm64 builds for a discrete card in an Arm machine.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$" OR "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" MATCHES "^ARM64")
   set(BASALT_ARM64 ON)

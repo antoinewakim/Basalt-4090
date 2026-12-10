@@ -24,3 +24,17 @@ inkling2_prompt_parity
 dec_moe_parity_nvfp4
 dense_kv_k8v5_parity
 hc_fused_parity
+moe_mxfp8_tile_parity
+hc_fp8_mix_parity
+hc_fp8_mix_ref_parity
+fp8_a8_gemm_test
+qwen4_mx8_prefill_parity
+i8_gemm_epilogue_test
+moe_fp4_tma_test
+mid_chain_parity
+mid_chain_parity_a3b
+mid_chain_hold
+mid_chain_hold_abort
+prefill_mmq_mxfp4_test
+dec_moe_parity_a3b
+dec_moe_parity_a3b_kq

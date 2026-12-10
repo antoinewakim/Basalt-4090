@@ -1,14 +1,14 @@
 @echo off
-rem ada_build.bat - configure and build basalt for an NVIDIA Ada Lovelace (sm_89, RTX 40-series) card on Windows x64.
+rem build-4090.bat - configure and build basalt for an NVIDIA Ada Lovelace (sm_89, RTX 40-series) card on Windows x64.
 rem
-rem   ada_build.bat                builds sm_89, waits at the end
-rem   ada_build.bat nopause        same, for running from another script
-rem   ada_build.bat nopause 89     explicit arch (89 for Ada, 120 for a Blackwell comparison build)
+rem   build-4090.bat               builds sm_89, waits at the end
+rem   build-4090.bat nopause        same, for running from another script
+rem   build-4090.bat nopause 89     explicit arch (89 for Ada, 120 for a Blackwell comparison build)
 rem
 rem Needs: Visual Studio 2022 with the "Desktop development with C++" workload, CUDA 13.x, CMake 3.24+, Ninja.
 rem Visual Studio ships its own CMake and Ninja, so a Build Tools install is usually enough on its own.
-rem Everything goes to ada_build.log; its last line says CONFIGURE FAILED, BUILD FAILED or BUILD OK.
-rem The build folder is build-ada (gitignored) and the programs land in build-ada\bin\.
+rem Everything goes to build-4090.log; its last line says CONFIGURE FAILED, BUILD FAILED or BUILD OK.
+rem The build folder is build-ada (gitignored) and the programs land in bin\.
 rem
 rem The flow is label-based on purpose. Parenthesized if-blocks break when a path that contains "(x86)" is expanded
 rem into one, and every Visual Studio path does. PATH is only ever appended to, for the same reason as in the
@@ -20,12 +20,12 @@ set ARCH=%2
 if "%ARCH%"=="" set ARCH=89
 if "%ARCH%"=="89" goto :arch_ok
 if "%ARCH%"=="120" goto :arch_ok
-echo ada_build: arch %ARCH% is not supported. Use 89 (Ada) or 120 (Blackwell).
+echo build-4090: arch %ARCH% is not supported. Use 89 (Ada) or 120 (Blackwell).
 exit /b 2
 
 :arch_ok
 set ROOT=%~dp0
-set LOG=%ROOT%ada_build.log
+set LOG=%ROOT%build-4090.log
 set BUILD=%ROOT%build-ada
 echo === basalt build: CUDA arch sm_%ARCH% > "%LOG%"
 
@@ -73,7 +73,7 @@ if errorlevel 1 goto :no_ninja
 :have_ninja
 
 rem ---- configure. An Ada build names 89; target_arch.cmake takes 89, 120 and 121 and refuses anything else ----
-cmake -S "%ROOT%." -B "%BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=%ARCH% -DBASALT_MODELS=all -DBUILD_TESTING=ON >> "%LOG%" 2>&1
+cmake -S "%ROOT%." -B "%BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=%ARCH% -DBASALT_MODELS=qwen4exp >> "%LOG%" 2>&1
 if errorlevel 1 goto :configure_failed
 
 rem ---- build. -- -k 0 keeps ninja going past the first error so the log lists every failure at once ----
@@ -81,7 +81,7 @@ cmake --build "%BUILD%" -j -- -k 0 >> "%LOG%" 2>&1
 if errorlevel 1 goto :build_failed
 
 echo BUILD OK >> "%LOG%"
-echo Built: %BUILD%\bin  (basalt.exe, basalt-bench.exe, basalt-probe.exe, basalt-vision.exe)
+echo Built: %ROOT%bin  (basalt.exe, basalt-bench.exe, basalt-probe.exe, basalt-vision.exe)
 echo Full log: %LOG%
 if "%NOPAUSE%"=="nopause" exit /b 0
 pause
