@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/models/qwen4exp/prefill/stage_prof.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -28,6 +29,7 @@ bool Prefill::Run::Chunk::Experts::execute() {
             return false;
         }
     }
+    pmark("moe_experts", m.cs);
     return finish();
 }
 

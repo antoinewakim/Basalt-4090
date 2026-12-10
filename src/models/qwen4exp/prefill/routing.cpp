@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/models/qwen4exp/prefill/stage_prof.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -50,6 +51,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     }
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
+    pmark("moe_router", m.cs);
     if (!publish_route(l)) return false;
     if (ahead_n > 0 && l + 1 < LE) {   // the next layer's routing guessed (the logits are free again)
         const core::LayerView vn(*m.wt, l + 1);
@@ -62,6 +64,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
         }
     }
     if (!shared_expert(v, wgi, wsg, wsu, wsd, gate_with_router)) return false;
+    pmark("moe_shared", m.cs);
     Experts experts(*this, l);
     return experts.execute();
 }

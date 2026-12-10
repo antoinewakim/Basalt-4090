@@ -1157,6 +1157,10 @@ bool launch_warp(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device (a layer split runs this on several)
     int dev = 0;
     cudaGetDevice(&dev);
+    if constexpr (KIND == KV3_NVFP4) {   // its conversions are sm_120a instructions (fp4_cvt.cuh)
+        int major = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess || major < 12) return false;
+    }
     const int bytes = (int) sizeof(Smem3<KIND>);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
