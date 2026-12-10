@@ -25,12 +25,28 @@ greedy, MTP drafting on. `basalt-bench -r 3`, mean and deviation:
 
 | Test | Tokens/s |
 |---|---:|
-| Reading a 16K prompt | **4,482** ± 539 |
+| Prefill, 16K prompt | **4,482** ± 539 |
 | Writing: structured text | **366** ± 2 |
 | Writing: conversation | **176** ± 11 |
 | Writing: prose | **161** ± 4 |
 
 Writing speed depends on how many drafted tokens are accepted, which depends on the text. Without drafting it is about 105 tokens/s.
+
+### Compared with Strata
+
+Both on the PC above, with the same IQ3_XXS weights and the same prompts. Median of nine runs, tokens/s:
+
+| Test | Basalt-4090 | Strata | Difference |
+|---|---:|---:|---:|
+| Writing: structured text | **377** | 309 | +22% |
+| Writing: conversation | **180** | 163 | +10% |
+| Writing: prose | **161** | 148 | +9% |
+| Prefill, 4K prompt | 3,015 | 2,982 | +1% (a tie) |
+| Prefill, 16K prompt | 4,842 | **5,286** | -8% |
+| Prefill, 64K prompt | 4,882 | **6,083** | -20% |
+
+**This fork writes faster; [Strata](https://github.com/Niko1221/Strata) reads long prompts faster.** With Strata retuned, the
+conversation lead falls to about 5%. [How it was measured](docs/rtx-4090.md#compared-with-strata).
 
 <details>
 <summary><b>Next to other forks' published numbers</b></summary>
@@ -38,7 +54,7 @@ Writing speed depends on how many drafted tokens are accepted, which depends on 
 These are copied from each project's README on 10 December 2026. **They were not run side by side**: the cards, models and machines differ,
 so they do not rank the projects.
 
-| | Card | Pack | Prompt | Conversation | Structured | Prose |
+| | Card | Pack | Prefill | Conversation | Structured | Prose |
 |---|---|---|---:|---:|---:|---:|
 | **Basalt-4090** | 4090 | GSQ-RCO IQ3_XXS | **4,482** | 176 | 366 | 161 |
 | [Adamant](https://github.com/nixcat-dev/adamant) | 4090 | GSQ-RCO IQ3_S (larger) | not given | **190** | **372** | **169** |
