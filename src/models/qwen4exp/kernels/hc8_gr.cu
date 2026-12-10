@@ -9,6 +9,7 @@
 // Every token's values come from the same operations in the same order whatever the token count.
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/core/cuda_cc.hpp"   // BASALT_CUDA_CC: this read has two forms, a cluster and a single CTA
 
 #include <algorithm>
@@ -27,13 +28,13 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int MT = kHc8MaxT;
-constexpr int TILE = 8;   // tokens a CTA takes; a wider window runs its tiles side by side (grid z)
+constexpr int TILE = 4;   // tokens a CTA takes (8 need twice the registers, and half the CTAs fit an SM); a wider window runs its tiles side by side (grid z)
 constexpr int MAX_HC = 4;
 constexpr int MAX_LR = 512;
 constexpr int G8 = 32;
 constexpr int DOWN_ROWS = 4;      // rows per cluster (even)
 constexpr int DOWN_THREADS = 256;   // two halves of one stream's columns
-constexpr int UP_THREADS = 256;
+constexpr int UP_THREADS = 128;
 
 struct Hc8Gr {
     const float* R[MT];
@@ -356,7 +357,7 @@ template <int TT>
 inline void hc8_dn_launch(const Hc8Gr& p, const Hc8Dn& o, unsigned groups, unsigned z, cudaStream_t st) {
     hc8_dn_kernel<TT><<<dim3((unsigned) o.tiles, groups, z), DN_THREADS, 0, st>>>(p, o);
 }
-inline void hc8_dn_all(Hc8Gr p, int T, int dev, cudaStream_t st) {
+inline void hc8_dn_all(Hc8Gr p, int T, int dev, cudaStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
     const int nrows = p.lr + p.ninj;
     Hc8Dn o{};
     o.tiles = p.n * p.hc / DN_COLS;
@@ -379,6 +380,7 @@ inline void hc8_dn_all(Hc8Gr p, int T, int dev, cudaStream_t st) {
         case 6: hc8_dn_launch<6>(p, o, groups, 1, st); break;
         default: hc8_dn_launch<7>(p, o, groups, 1, st); break;
     }
+    if (stamp_buf != nullptr) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
     hc8_dn_sum_kernel<<<dim3((unsigned) ((std::max(nrows, p.hc) + 127) / 128), (unsigned) T), 128, 0, st>>>(p, o);
 }
 #endif
@@ -497,7 +499,8 @@ __global__ void __launch_bounds__(UP_THREADS) hc8_up_kernel(Hc8Gr p) { hc8_up<TT
 
 }  // namespace
 
-bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream) {
+bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream,
+                      unsigned long long* stamp_buf, int stamp_i0) {
     if (!hc8_enabled() || n_tok < 1 || a == nullptr) return false;
     Hc8View vd, vu, vi;
     if (!hc8_view(a[0].w_down, vd)) return false;
@@ -544,7 +547,8 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     {
         int dev = 0;
         cudaGetDevice(&dev);
-        hc8_dn_all(p, n_tok, dev, st);
+        hc8_dn_all(p, n_tok, dev, st, stamp_buf, stamp_i0);
+        if (stamp_buf != nullptr) gpu_stamp(stamp_buf, stamp_i0 + 1, stream);
     }
 #define HC8_DOWN(TT, grid) (void) 0
 #else
@@ -574,7 +578,7 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
         default: HC8_DOWN(7, dg); hc8_up_kernel<7><<<up_grid, UP_THREADS, 0, st>>>(p); break;
     }
 #undef HC8_DOWN
-    static_assert(TILE == 8, "one instantiation per token count below a tile");
+    static_assert(TILE <= 8, "one instantiation per token count below a tile");
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         basalt::log::error("basalt", "hc8_gr_read: %s", cudaGetErrorString(e));

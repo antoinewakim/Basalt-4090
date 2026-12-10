@@ -55,7 +55,8 @@ void fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, voi
 /// no copy.  fused_gr_read, fused_gr_read_multi and gr_read take this path for such matrices.
 /// Up to kHc8MaxT tokens in one call: tiles of 8 tokens side by side.
 constexpr int kHc8MaxT = 64;
-bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream);
+bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t hc, void* stream,
+                      unsigned long long* stamp_buf = nullptr, int stamp_i0 = 0);
 /// The multi read's variants, all computing every output with the plain read's operations in its order, so bitwise
 /// the plain read's and the single-token read's: plain (the norm one block per token, the down projection on 41 blocks), split (the norm
 /// one block per token and stream, then the plain down projection) and staged (split's norm, and the down
