@@ -454,7 +454,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     gm.mark(0);
     if (prof_on_) {
         collect_profile();   // the window's GPU stage stamps
-        if (prof_windows_ >= 256) basalt::log::raw("basalt verify GPU stages (ms/window):%s\n", profile_report().c_str());
+        if (prof_windows_ >= 128) basalt::log::raw("basalt verify GPU stages (ms/window):%s\n", profile_report().c_str());
     }
     gm.mark(1);
     // ---- a sampled or penalized request: the head's sampling again, host-side so its parameters are this call's
