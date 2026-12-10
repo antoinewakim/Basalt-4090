@@ -73,6 +73,10 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
                         (long long) ctx, major);
             return 0;
         }
+        if (fmt == 3 && major < 12) {   // its code conversions are sm_120a instructions
+            std::printf("SKIP nvfp4 ctx %lld: it needs a Blackwell card\n", (long long) ctx);
+            return 0;
+        }
     }
     const k::QsaShapes s = k::qsa_real_shapes();
     const int64_t HD = s.head_dim, NKV = s.n_head_kv, NH = s.n_head, PS = s.page_size;
