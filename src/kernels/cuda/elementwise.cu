@@ -1,4 +1,5 @@
 // src/kernels/cuda/elementwise.cu - the glue kernels.  See the header for why each exists.
+#include "basalt/kernels/host_wait.cuh"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/doorbell.cuh"
@@ -217,7 +218,7 @@ void wait_word(const uint32_t* word, uint32_t value, void* stream) {
 }
 
 __global__ void wait_flag_ge_kernel(const volatile uint32_t* flag, uint32_t value) {
-    while (*flag < value) spin_pause();
+    basalt::kernels::host_wait([&] { return *flag >= value; }, 100);
     __threadfence_system();
 }
 
