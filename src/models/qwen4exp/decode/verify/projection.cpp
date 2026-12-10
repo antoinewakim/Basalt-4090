@@ -23,6 +23,11 @@ void note_fallback(const char* what, int a, int b) {
 // native_mmvq (either one for every window width, so a column's value never depends on T).  A 2048-wide model also
 // takes the GDN z and the QSA k/v projections on dense_tc: its batch windows run them faster there.
 void dense_proj(int bit, int type, const void* w, const void* xq, float* y, int n_in, int n_out, int n, void* s) {
+#if BASALT_CUDA_CC < 120
+    // Ada: native_mmvq takes a narrow window 5 to 12% faster, dense_tc's ring kernel a wide one 1.2 to 1.4 times
+    // faster.  Their sums round differently in the last bits, as an expert's do between VRAM and the CPU.
+    if (n <= 5) return kernels::native_mmvq(type, w, xq, y, n_in, n_out, n, s);
+#endif
     const int mask = kernels::dense_tc_mask() | (n_in == 2048 ? 2 | 32 : 0);
     if ((mask & bit) && kernels::dense_tc_supported(type, n_in, n_out, w) &&
         kernels::dense_tc_type_on(type))
