@@ -137,7 +137,7 @@ Open <http://127.0.0.1:8081> once it says `ready`, about a minute later. The API
 Visual Studio 2022 Build Tools (*Desktop development with C++*), CUDA 13, CMake 3.24+ and Ninja:
 
 ```bat
-git clone https://github.com/antoinewakim/Basalt-4090 && cd Basalt-4090
+git clone https://github.com/wanocap/Basalt-4090 && cd Basalt-4090
 build-4090.bat
 ```
 
@@ -153,7 +153,7 @@ Clone to a short path: a long one breaks the CUDA compiler on Windows. Details: 
 
 ## Contributors
 
-- **[antoinewakim](https://github.com/antoinewakim)**: author and maintainer.
+- **[wanocap](https://github.com/wanocap)**: author and maintainer.
 - **[Claude](https://github.com/claude)** (Anthropic): contributor; wrote the Ada port's code through Claude Code.
 
 ## Credits
