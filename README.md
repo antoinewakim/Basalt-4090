@@ -15,7 +15,7 @@ problems with this fork here, not to them.**
 | | Status |
 |---|---|
 | RTX 4090 (24 GB) | **Developed, tuned and tested on this card** |
-| Other RTX 40-series cards | **Untested.** Same architecture, so they should run, slower. With less than 16 GB of VRAM expect problems |
+| Other RTX 40-series cards | Use [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). This fork should run but is untested there, and with 16 GB of VRAM (simulated) its decode is no faster |
 | RTX 50-series | Use [official Basalt](https://github.com/jesdga95/basalt) |
 | RTX 30-series and older, AMD, Intel | Not supported. [Strata](https://github.com/Niko1221/Strata) supports many of these |
 | Qwen3.8-Flash-Next, GSQ-RCO IQ3_XXS | **Tested** |
