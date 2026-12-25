@@ -37,7 +37,7 @@ if not exist "%VSWHERE%" goto :no_vs
 set VSROOT=
 for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSROOT=%%i
 if not defined VSROOT goto :no_cpp
-call "%VSROOT%\Common7\Tools\vsdevcmd.bat" -arch=x64 -host_arch=x64 -no_logo >> "%LOG%" 2>&1
+call "%VSROOT%\Common7\Tools\vsdevcmd.bat" -arch=x64 -host_arch=x64 -no_logo > nul 2>&1
 call :log Visual Studio: %VSROOT%
 where cl > nul 2>&1
 if errorlevel 1 goto :no_cl
@@ -84,7 +84,7 @@ rem a failed link returns -1, which "if errorlevel 1" takes for success
 if not "%ERRORLEVEL%"=="0" goto :build_failed
 
 echo BUILD OK >> "%LOG%"
-echo Built: %ROOT%bin  (basalt.exe, basalt-bench.exe, basalt-probe.exe, basalt-vision.exe)
+echo Built: %ROOT%bin  (basalt.exe, basalt-bench.exe, basalt-device.exe, basalt-vision.exe)
 echo Full log: %LOG%
 if "%NOPAUSE%"=="nopause" exit /b 0
 pause
