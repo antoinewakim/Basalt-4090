@@ -5,11 +5,11 @@
 #   basalt_check_host_compiler()   after project(): the C++ compiler
 #
 # The oldest CUDA a build takes is the one the release archives are built with: CUDA_VERSION in
-# .github/workflows/release.yml, read here so the two cannot drift. nvcc names its version as major.minor, so that is
+# a constant below. nvcc names its version as major.minor, so that is
 # what is compared.
 
 set(_basalt_cuda_url "https://developer.nvidia.com/cuda-downloads")
-get_filename_component(_basalt_release_yml "${CMAKE_CURRENT_LIST_DIR}/../.github/workflows/release.yml" ABSOLUTE)
+set(_basalt_cuda_minimum "13.0")
 
 # the arguments joined: one line of text
 function(_basalt_requirement_failed)
@@ -17,14 +17,9 @@ function(_basalt_requirement_failed)
   message(FATAL_ERROR "basalt: ${_text}")
 endfunction()
 
-# BASALT_CUDA_MIN: major.minor of release.yml's CUDA_VERSION.
+# BASALT_CUDA_MIN: major.minor.
 function(_basalt_cuda_min)
-  set(_yml "${_basalt_release_yml}")
-  file(STRINGS "${_yml}" _line REGEX "^  CUDA_VERSION: \"[0-9]+\\.[0-9]+")
-  if(NOT _line MATCHES "\"([0-9]+\\.[0-9]+)")
-    _basalt_requirement_failed("${_yml} names no CUDA_VERSION: the minimum CUDA version is read from it")
-  endif()
-  set(BASALT_CUDA_MIN "${CMAKE_MATCH_1}" PARENT_SCOPE)
+  set(BASALT_CUDA_MIN "${_basalt_cuda_minimum}" PARENT_SCOPE)
 endfunction()
 
 function(basalt_check_build_tools)
