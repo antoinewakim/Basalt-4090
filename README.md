@@ -1,182 +1,165 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-ada-lockup-dark.png"><img src="assets/basalt-ada-lockup-light.png" alt="Basalt-Ada" width="460"></picture></p>
+# Basalt-4090
 
-**Basalt-Ada** is the NVIDIA Ada Lovelace (`sm_89`) fork of [Basalt v0.10.0](https://github.com/jesdga95/basalt/tree/v0.10.0). It runs **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, **Mistral 5 Nano** and **Muse Glimmer 1.5** locally on Linux and Windows x64. The main GPU must be an Ada Lovelace card (RTX 40-series). Mixture-of-experts models can keep additional experts in system RAM or on peer GPUs (including `-DPEER_AMPERE=ON` for `sm_86` peers). The server speaks the OpenAI and Anthropic APIs.
+**An unofficial fork of [Basalt](https://github.com/jesdga95/basalt) 0.11.0, by way of
+[Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), tuned for the NVIDIA GeForce RTX 4090.** One 24 GB card and 64 GB of RAM run
 
-<p align="center"><img src="docs/img/frontend.gif" alt="The Basalt-Ada web UI while a reply streams" width="720"></p>
+- **Qwen3.8-Flash-Next**, a 125B mixture-of-experts model, and
+- **Muse Glimmer 1.5 30B**, Meta's dense model,
 
-Fork issues and pull requests: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basaltllm.com](https://basaltllm.com) and [Discord](https://discord.gg/HMakYWw9G6).
+behind an OpenAI- and Anthropic-compatible API, with a web page to chat in.
 
-<p align="center">
-  <a href="https://github.com/sponsors/KurrynDev13"><img src="assets/donate/github.svg" height="44" alt="Sponsor on GitHub"></a>
-  <a href="https://ko-fi.com/kurryndev13"><img src="assets/donate/kofi.svg" height="44" alt="Support on Ko-fi"></a>
-  <a href="https://paypal.me/RhymnoOrioque"><img src="assets/donate/paypal.svg" height="44" alt="Donate on PayPal"></a>
-</p>
+Official Basalt targets the RTX 50-series (Blackwell). Basalt-Ada brought it to the 40-series (Ada Lovelace, `sm_89`). This fork rewrites
+the parts that hold a 4090 back. It is not affiliated with or endorsed by Basalt, Basalt-Ada, NVIDIA, Qwen or Meta. **Please report
+problems with this fork here, not to them.**
 
-## What Basalt-Ada Adds Over Upstream
+| | Status |
+|---|---|
+| RTX 4090 (24 GB) | **Developed, tuned and tested on this card** |
+| Other RTX 40-series cards | **Untested.** Same architecture, so they should run, slower. With less than 16 GB of VRAM expect problems |
+| RTX 50-series | Use [official Basalt](https://github.com/jesdga95/basalt) |
+| RTX 30-series and older, AMD, Intel | Not supported. [Strata](https://github.com/Niko1221/Strata) supports many of these |
+| Qwen3.8-Flash-Next, GSQ-RCO IQ3_XXS | **Tested** |
+| Its other IQ packs, IQ3_S among them | Should work, untested as whole packs. A third of the IQ3_XXS pack's layers are IQ3_S already |
+| Muse Glimmer 1.5 30B, NVFP4 | **Tested** |
+| Qwen4-35B-A3B | Runs on Flash-Next's code; not tuned here |
+| Basalt's other models | Not built into this release. Use Basalt-Ada |
 
-- **Native `sm_89` CUDA kernels:** `hc_fused` `cp.async` fast paths, NVFP4/MXFP8/MMQ prefill, wide `Q8_0`/`Q6_K`/`Q5_K`/`Q4_K` decode, `Q6_K` AVX2 CPU offload, and `Q4_1`/`Q4_0` PLE table decode.
-- **Hybrid `k8v4` paged KV streaming:** `--kv k8v4 --kv-resident` to fit long context on 8 GB to 16 GB cards.
-- **MTP expert LRU cache:** RAM-backed MTP experts with a hot VRAM LRU cache on `<= 16 GiB` GPUs.
-- **Memory trim (`POST /v1/trim` & `TRIM`):** Working-set and conversation trim command plus trim-before-stop grace window at RAM critical on Windows.
-- **Legacy pack backfill (`--legacy-pack`) & converter guards:** `tools/convert/convert.py --legacy-pack`, `--compat-bf16` Q8_0 projections, `--ignore-meta`, and `dflash2/data` compatibility.
+## Speed
 
-## Requirements
+RTX 4090 (450 W), Ryzen 9 7950X, 64 GB RAM, Windows 11, CUDA 13.5. Tokens per second, `basalt-bench`, medians of three runs, int8 KV,
+drafting on, each version in its default settings.
 
-- Linux x86-64 with AVX2, or Windows 10 1903+ x64, with an NVIDIA Ada Lovelace GPU (`sm_89`, RTX 40-series) ([platforms](docs/platforms.md)).
-- An NVIDIA driver of the R580 branch or newer, and the CUDA 13 toolkit (or its cuBLAS package): Basalt loads cuBLAS at run time.
-- To build: CMake 3.30+ with Ninja and GCC 13+ on Linux, or Visual Studio 2022+ with its C++ workload on Windows.
-- Enough system RAM for the experts that do not fit in VRAM.
-- The prebuilt Linux archives need glibc 2.38 and a libstdc++ with `GLIBCXX_3.4.32` (GCC 13's), so they do not run on Ubuntu 22.04 (glibc 2.35). Build from source or use the container image there ([platforms](docs/platforms.md#release-archives)).
-- For the v0.9.0 Windows archives, install the
-  [Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
-  matching the archive (x64 or Arm64). Without it, even `basalt.exe doctor` can exit silently with `0xC0000135`.
-  Current source builds link the MSVC runtime statically by default.
+**Qwen3.8-Flash-Next**, GSQ-RCO IQ3_XXS:
 
-## Quick start
+| Test | Basalt-Ada 0.10.0 | Basalt-4090 | |
+|---|---:|---:|---:|
+| Writing: conversation | 160 | **211** | +32% |
+| Writing: structured text | 331 | **404** | +22% |
+| Writing: prose | 148 | **186** | +26% |
+| Writing: a real chat, 2K tokens long | 165 | **194** | +17% |
+| Writing: a real chat, 90K tokens long | 150 | **177** | +18% |
+| Prompt, 512 tokens | 1,175 | **1,483** | +26% |
+| Prompt, 4K | 3,674 | **6,043** | +65% |
+| Prompt, 16K | 7,617 | **9,286** | +22% |
+| Prompt, 64K | 7,427 | **9,038** | +22% |
 
-Either unpack a prebuilt archive (Linux and Windows x64) from a
-[release](https://github.com/KurrynDev13/Basalt-Ada/releases) and make the server's Python environment in its folder with
-[uv](https://docs.astral.sh/uv/getting-started/installation/):
+**Muse Glimmer 1.5 30B**, NVFP4:
 
-```sh
-cd basalt-ada-vX.Y.Z-linux-x64
-uv sync                                 # .venv with the packages uv.lock pins, and a Python 3.12+ if the machine has none
+| Test | Basalt-Ada 0.10.0 | Basalt-4090 | |
+|---|---:|---:|---:|
+| Writing: conversation | 105 | **170** | 1.6 times |
+| Writing: structured text | 387 | **1,048** | 2.7 times |
+| Writing: prose | 73 | **127** | 1.7 times |
+| Prompt, 512 tokens | 1,365 | **3,570** | 2.6 times |
+| Prompt, 8K | 1,863 | **5,111** | 2.7 times |
+| Prompt, 64K | 1,682 | **4,355** | 2.6 times |
+
+The two chats are six different questions one after another at temperature 0.6: every new topic needs other experts on the card, so they gain less
+than the bench's single texts. The bench reads each prompt three times. Text Flash-Next has not read before takes longer in either version, because of its table on the SSD;
+there the gain is 18 to 30%: 2,973 against 2,340 tokens/s at 2K, 9,142 against 7,256 at 90K.
+
+Flash-Next is ready 28 to 34 seconds after the start, Muse Glimmer after 12.
+
+How fast it writes depends on how many of the drafted tokens the text accepts. Structured text (code, JSON) accepts most of them, prose
+the fewest. What changed, how it was measured and what was tried without gain: [docs/rtx-4090.md](docs/rtx-4090.md).
+
+## Quality
+
+Speed work must not change answers. Both models scored the same texts before and after, word by word:
+
+- **Flash-Next:** replies differ from release 4090.2's by a KLD of 0.0007 (conversation), 0.0013 (prose) and 0.00001 (structured). Nine
+  documents after prompts of 1K to 6K tokens move by 0.001 to 0.017 and are predicted equally well; 4090.2 moves as much against itself
+  when the CPU and the GPU split its experts another way.
+- **Muse Glimmer 1.5:** its new 8-bit prompt path is as close to a full-precision reading as the 4-bit path it replaces (median KLD
+  0.0015 against 0.0014), and the new writing path gives the old one's predictions (0.00005).
+
+No weights were made smaller for speed. The method and the limits of these figures: [docs/rtx-4090.md](docs/rtx-4090.md#quality).
+
+## What you need
+
+- **GPU:** RTX 4090 with a current NVIDIA driver (R580 or newer).
+- **RAM:** 64 GB for Flash-Next: the engine holds about 30 GB, and what is left free speeds up prompts. 32 GB run it from the SSD, slowly.
+  Muse Glimmer fits on the card and needs 16 GB.
+- **Disk:** an NVMe SSD with 80 GB for Flash-Next or 18 GB for Muse Glimmer.
+- **Windows** 10 (1903+) or 11, x64. Linux should build too, but is untested here.
+- **[CUDA Toolkit 13](https://developer.nvidia.com/cuda-downloads).**
+- **[Python](https://www.python.org/downloads/) 3.12, 3.13 or 3.14** (or [uv](https://docs.astral.sh/uv/), which brings its own).
+- **CPU:** AVX2. AVX-512 is used when present.
+
+## Install
+
+1. **Download** the Windows zip from [Releases](../../releases/latest) and extract it to a short path such as `C:\basalt-4090`.
+   (Or [build it](#build-from-source).)
+2. **Put a model** in its `models` folder:
+   - **Muse Glimmer 1.5 30B**, 18 GB: `Muse-Glimmer-1.5-30B-NVFP4.basalt` from
+     [jesdga/Muse-Glimmer-1.5-Basalt](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt).
+   - **Qwen3.8-Flash-Next**, ready-made, 88 GB: an IQ pack from
+     [jesdga/Qwen3.8-Flash-Next-Basalt](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt). Its quantization differs from the one
+     measured above. Not the NVFP4 pack: its experts do not fit 64 GB.
+   - **Qwen3.8-Flash-Next from a GGUF you have** (from Strata or llama.cpp), the way the measured pack was made. It downloads the draft
+     layer, 4.9 GB, and leaves your files as they are. The vision file (`mmproj`) is optional and lets the model see pictures:
+
+     ```bat
+     convert-flash-next.bat "D:\models\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf" "D:\models\mmproj-Qwen3.8-Flash-Next-BF16.gguf"
+     ```
+3. **Double-click `start-basalt.bat`.** The first start installs the Python packages (about 100 MB). With several models it asks which one.
+   You can also drop a `.basalt` file on it.
+
+When it says `loaded`, open <http://127.0.0.1:8080>. Programs connect to `http://127.0.0.1:8080/v1`. Close the window to stop it.
+
+`start-basalt.bat MODEL.basalt --port 8081` and every other flag of `basalt serve` work too, or put your settings in a
+`basalt_config.json` beside it ([configuration](docs/configuration/index.md)).
+
+### If it does not start
+
+| What you see | What to do |
+|---|---|
+| `The CUDA 13 libraries were not found` | Install the CUDA Toolkit 13 and start again |
+| `no kernel image is available` | The card is not an RTX 40-series |
+| It runs out of memory | Close other programs, games and engines, or add `--max-context 65536` |
+| It is much slower than above | Check that nothing else uses the GPU, and that the start log shows 0% of the experts on `file (SSD)` |
+| Something else | Run `bin\basalt.exe doctor`: it names what is missing |
+
+## Build from source
+
+Visual Studio 2022 Build Tools (*Desktop development with C++*) and CUDA 13; CMake and Ninja come with Visual Studio:
+
+```bat
+git clone https://github.com/antoinewakim/Basalt-4090 && cd Basalt-4090
+build-4090.bat
 ```
 
-Or build from source, which also makes `.venv` (and fetches uv when it is not installed):
+Clone to a short path: a long one breaks the CUDA compiler on Windows. It builds Flash-Next (with Qwen4-35B-A3B) and Muse Glimmer.
 
-```sh
-git clone https://github.com/KurrynDev13/Basalt-Ada && cd Basalt-Ada
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=all
-cmake --build build                     # bin/basalt, bin/basalt-bench, bin/basalt-vision
-```
+## Known limits
 
-Optional, to build only some models (or add `-DPEER_AMPERE=ON` for `sm_86` peer expert tiers):
+- **Tested on one PC.** It adapts to the card's free memory, the RAM, the processor and the PCIe link, but other machines are untried.
+- **A new prompt is read slower the first time,** above all in the first quarter minute after a start: Flash-Next looks up 16 rows of a 27 GB
+  table for every token, from the SSD until free RAM holds most of it.
+- **Some of Basalt's GPU tests do not pass on Ada,** here as in Basalt-Ada. [Which, and why](docs/rtx-4090.md#tests).
+- The other pages in [docs](docs) are Basalt's own. They describe the RTX 50-series version, and models this release does not build.
 
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=qwen4exp
-cmake --build build
-```
+## Contributors
 
-Then check the machine. `basalt doctor` names each missing piece (driver, GPU, cuBLAS, Python packages) in one line with
-its fix, and `basalt serve` runs the same checks before it starts. The Windows archive needs the CUDA 13 cuBLAS DLLs at
-run time: download a CUDA 13 `libcublas` zip from NVIDIA's redist folder
-(`https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-x86_64/`, or `windows-arm64/` on Arm64)
-and copy `bin\x64\cublas64_13.dll` and `bin\x64\cublasLt64_13.dll` (`bin\arm64\` on Arm64) beside `basalt.exe` (or put
-that folder on `PATH`), or install the CUDA 13 toolkit; `doctor` names the cuBLAS DLL it could not load:
-
-```sh
-bin/basalt doctor
-```
-
-On Windows, run `.\bin\basalt.exe doctor` from PowerShell.
-
-If you serve from a config file, run `bin/basalt doctor --config basalt_config.json` with the same file.
-This checks the configured host, port and model paths. A bare `doctor` checks the default port 8080.
-
-This example uses one Ada Lovelace card. From the Basalt-Ada folder, download the [Qwen4 NVFP4 pack](docs/models/qwen4-35b-a3b.md):
-
-```sh
-uv tool run --from huggingface-hub hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
-```
-
-`uv tool run` runs the Hugging Face CLI in a separate Python environment. If CMake fetched `uv` during a source build,
-replace `uv` in the command with the executable path printed after `made by` in the configure output. Quote the path if it
-contains spaces. In PowerShell, use `& "<path-to-uv.exe>" tool run ...`.
-
-Put the settings in `basalt_config.json`:
-
-```json
-{
-  "version": 2,
-  "models": [{ "model": "models/Qwen4-35B-A3B-NVFP4.basalt", "alias": "qwen4", "gpu": 0, "kv": "int8", "max-context": 8192 }],
-  "server": { "port": 8080 }
-}
-```
-
-```sh
-bin/basalt serve --config basalt_config.json
-```
-
-On Windows, start it with `.\bin\basalt.exe serve --config basalt_config.json`. The console logs `loaded` when the weights are ready. A client can check the `loaded` field at `http://127.0.0.1:8080/health`.
-
-Send the first message with the OpenAI-compatible API:
-
-```sh
-curl -sS http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-```
-
-In PowerShell:
-
-```powershell
-$body = '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the word ready."}],"max_tokens":32,"reasoning_effort":"none"}'
-(Invoke-RestMethod -Uri 'http://127.0.0.1:8080/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $body).choices[0].message.content
-```
-
-See [configuration](docs/configuration/index.md) and [example configurations](docs/configuration/examples.md) for other context sizes and multi-GPU setups.
-The server's own API reference is at `/openapi.json`, rendered as Swagger UI at `/docs` and ReDoc at `/redoc` ([api](docs/api.md)).
-
-## Models
-
-| Model | Context | Drafter | Images | Pack | Precision |
-|---|---|---|---|---|---|
-| [Qwen3.8-Flash-Next](docs/models/qwen38-flash-next.md) | 262K, longer with YaRN | MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt) | [precision](docs/precision/qwen38-flash-next.md) |
-| [DeepSeek-V4.1-Flash](docs/models/deepseek41.md) | 1M | DSpark | yes | [Hugging Face](https://huggingface.co/jesdga/DeepSeek-V4.1-Flash-1017-Basalt) ([STQ](docs/models/deepseek41.md#community-stq-packs)) | [precision](docs/precision/deepseek41.md) |
-| [Qwen3.8-27B](docs/models/qwen38-27b.md) | 262K | DFlash 2 | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-27B-Basalt) | [precision](docs/precision/qwen38-27b.md) |
-| [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md) | 1M | DFlash 2, MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) ([STQ](docs/models/qwen4-35b-a3b.md#community-stq-packs)) | [precision](docs/precision/qwen4-35b-a3b.md) |
-| [Qwen3.6-35B-A3B](docs/models/qwen36-35b-a3b.md) | 262K | MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Qwen3.6-35B-A3B-Basalt) | [precision](docs/precision/qwen36-35b-a3b.md) |
-| [Hy4-flash](docs/models/hy4-flash.md) | 1M | DFly2 | yes | [Hugging Face](https://huggingface.co/jesdga/Hy4-flash-Basalt) ([hybrids](docs/models/hy4-flash.md#community-hybrid-packs)) | [precision](docs/precision/hy4-flash.md) |
-| [Inkling 2 Mini](docs/models/inkling2.md) | 1M | DSpark | yes | [Hugging Face](https://huggingface.co/jesdga/Inkling-2-Mini-Basalt) | [precision](docs/precision/inkling2.md) |
-| [ERNIE-5.5-Flash](docs/models/ernie55.md) | 1M | DSpark | no | [Hugging Face](https://huggingface.co/florian862-art/ERNIE-5.5-Flash-Preview-Basalt) | [precision](docs/precision/ernie55.md) |
-| [Gemma 4](docs/models/gemma4.md) | 262K | assistant drafter | 26B A4B and 31B | [Hugging Face](https://huggingface.co/jesdga/Gemma-4-Basalt) | [precision](docs/precision/gemma4.md) |
-| [Mistral 5 Nano](docs/models/mistral5.md) | 1M | MTP | yes | [Hugging Face](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) | [precision](docs/precision/mistral5.md) |
-| [Muse Glimmer 1.5](docs/models/museglimmer.md) | 1M | DFlash 2 | yes | [Hugging Face](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt) | [precision](docs/precision/museglimmer.md) |
-| [GLM-5.3-Flash](docs/models/glm-5-3-flash.md) | the pack's own | next-n, off by default | no | [convert from Unsloth's GGUFs](docs/models/glm-5-3-flash.md#pack) | [precision](docs/models/glm-5-3-flash.md#against-the-bf16-reference) |
-
-Every model reads documents (PDF, text), and its drafter is on by default unless the table says otherwise.
-
-STQ-Trellis (`v8`) packs use mixed-bitrate per-expert trellis quantization (1.50 to 4.00 bpw) for smaller VRAM/RAM footprints; supported for DeepSeek-V4.1-Flash (single GPU, two-GPU `--gpu-mode split`, and multi-GPU `--gpu-mode peer`, with lower KLD at matched size) and Qwen4-35B-A3B (single GPU), with further models to follow.
-
-All models compared, with each one's context limit, flags and cards: [models](docs/models/index.md).
-
-## Video
-
-Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.8-27B and Muse Glimmer 1.5 read video; DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash, Gemma 4, GLM-5.3-Flash and Mistral 5 Nano do not. A video is named like an image in a chat message, and needs
-`--vision` and FFmpeg on the machine. Flash-Next decodes frames on the GPU with NVDEC; the 27B decodes them on the CPU.
-How a request names a video, and the limits: [video](docs/running.md#video).
-
-## Documentation
-
-- **About:** [what Basalt is and who makes it](docs/about.md).
-- **Run:** [running](docs/running.md), [metrics for sizing](docs/metrics.md), [configuration](docs/configuration/index.md), [models and the router](docs/configuration/models.md),
-  [sampling](docs/configuration/sampling.md), [image sources](docs/configuration/image-sources.md),
-  [documents](docs/configuration/documents.md),
-  [diagnostics](docs/configuration/diagnostics.md), [platforms](docs/platforms.md).
-- **Models:** [models](docs/models/index.md), [Flash-Next](docs/models/qwen38-flash-next.md), [DeepSeek](docs/models/deepseek41.md),
-  [Qwen3.8-27B](docs/models/qwen38-27b.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md), [Qwen3.6-35B-A3B](docs/models/qwen36-35b-a3b.md), [Hy4-flash](docs/models/hy4-flash.md), [Inkling 2 Mini](docs/models/inkling2.md),
-  [ERNIE-5.5-Flash](docs/models/ernie55.md), [Gemma 4](docs/models/gemma4.md), [Mistral 5 Nano](docs/models/mistral5.md), [Muse Glimmer 1.5](docs/models/museglimmer.md),
-  [the `.basalt` file](docs/model-file.md), [file format changes](docs/basalt-file-changelog.md).
-- **Quality:** [precision](docs/precision/index.md), [method](docs/precision/quality-suite.md).
-- **Build and develop:** [building](docs/building.md), [adding a model](docs/architecture/adding-a-model.md), [community runs](docs/community.md),
-  [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md).
-- **Coding agents:** In a Basalt checkout, ask your agent to read [AGENTS.md](AGENTS.md) and follow [CONTRIBUTING.md](CONTRIBUTING.md) before changing or benchmarking Basalt.
+- **[antoinewakim](https://github.com/antoinewakim)**: author and maintainer.
+- **[Claude](https://github.com/claude)** (Anthropic): contributor; wrote this fork's code through Claude Code.
 
 ## Credits
 
-- **Upstream:** [Basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo (`jesdga95`) and [contributors](https://github.com/jesdga95/basalt/graphs/contributors).
-- **Basalt-Ada contributors:** [KurrynDev13](https://github.com/KurrynDev13), [BenjaminBilbro](https://github.com/BenjaminBilbro), [briancappello](https://github.com/briancappello), [dunkman](https://github.com/dunkman), [akodoreign](https://github.com/akodoreign), [damien1141](https://github.com/damien1141), [chenwenqing550-source](https://github.com/chenwenqing550-source), [yusrmuttaqien](https://github.com/yusrmuttaqien), [raph559](https://github.com/raph559), and [BrilZliaN](https://github.com/BrilZliaN).
-- **Code:** [Strata](https://github.com/Niko1221/Strata) (MIT), where Basalt started; [Infernix](https://github.com/Wallawalla47/Infernix)
-  (Ian Ranson and contributors, Apache-2.0), whose kernels are adapted; [ggml and llama.cpp](https://github.com/ggml-org/llama.cpp)
-  (MIT); and [NInfer](https://github.com/Neroued/ninfer) (Neroued and contributors, Apache-2.0), whose FP8, int8 and expert
-  kernels are adapted. Licences: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
-- **Models:** [Qwen](https://huggingface.co/Qwen), [DeepSeek](https://huggingface.co/deepseek-ai), [Tencent](https://huggingface.co/tencent) (Hy4-flash), Thinking Machines Lab (Inkling 2 Mini), [Baidu](https://huggingface.co/baidu) (ERNIE-5.5-Flash), [Google](https://huggingface.co/google) (Gemma 4), [Mistral AI](https://huggingface.co/mistralai) (Mistral 5 Nano) and [Meta](https://huggingface.co/meta-models) (Muse Glimmer 1.5), under the licences on their cards;
-  [Unsloth](https://huggingface.co/unsloth)'s GGUFs; [NVIDIA](https://huggingface.co/nvidia)'s NVFP4 checkpoints;
-  [QUASAR-QAT](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 27B (Apache-2.0); [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter.
+Nearly all of this is other people's work:
 
-Thank you to everyone who has [contributed](https://github.com/jesdga95/basalt/graphs/contributors) or
-[sponsored](https://github.com/sponsors/jesdga95) the project.
+- **[Basalt](https://github.com/jesdga95/basalt)** by Jesús Gulfo and [contributors](https://github.com/jesdga95/basalt/graphs/contributors)
+  (MIT): the engine. If you like it, [support its author](https://github.com/sponsors/jesdga95).
+- **[Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada)** by [KurrynDev13](https://github.com/KurrynDev13) and contributors (MIT): the
+  40-series port this version is built on. [Support its author](https://github.com/sponsors/KurrynDev13).
+- **[Strata](https://github.com/Niko1221/Strata)** (MIT): the project Basalt started from.
+- **[Infernix](https://github.com/Wallawalla47/Infernix)** (Ian Ranson and contributors, Apache-2.0),
+  **[ggml / llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT) and **[NInfer](https://github.com/Neroued/ninfer)** (Neroued and
+  contributors, Apache-2.0): kernels and formats Basalt adapts.
+- **[Qwen](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)** and **[Meta](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)**: the models, each under its
+  own license. No model is included here.
+- **IST Austria DAS Lab**: the GSQ-RCO quantization ([GSQ](https://arxiv.org/abs/2604.18556), [RCO](https://arxiv.org/abs/2605.00649)).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+[MIT](LICENSE), as Basalt. Third-party licenses: [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
