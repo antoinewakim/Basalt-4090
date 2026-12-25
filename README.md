@@ -26,7 +26,8 @@ problems with this fork here, not to them.**
 
 ## Speed
 
-RTX 4090, Ryzen 9 7950X, 64 GB RAM, Windows 11. **Basalt-Ada** is the best result of its versions 0.10.0 and 0.11.0.
+RTX 4090, Ryzen 9 7950X, 64 GB RAM, Windows 11. **Basalt-Ada** is the best of its versions 0.10.0 and 0.11.0 for
+Flash-Next, and its newest code (25 December 2026, `7b1d1064f`) for Muse Glimmer.
 
 ### Qwen3.8-Flash-Next (125B, GSQ-RCO IQ3_XXS, 256K context)
 
@@ -54,24 +55,23 @@ RTX 4090, Ryzen 9 7950X, 64 GB RAM, Windows 11. **Basalt-Ada** is the best resul
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-muse-glimmer-dark.svg">
-  <img alt="Muse Glimmer: conversation at 173 tokens per second against 105, an 8K prompt is read at 5,132 against 1,990" src="docs/assets/speed/speed-muse-glimmer-light.svg" width="860">
+  <img alt="Muse Glimmer: conversation at 168 tokens per second against 164, an 8K prompt is read at 5,066 against 2,785" src="docs/assets/speed/speed-muse-glimmer-light.svg" width="860">
 </picture>
 
 | Tokens per second | Basalt-Ada | Basalt-4090 | Gain |
 |---|---:|---:|---:|
-| **Decode**, real chat | 91 | **153** | 1.7x |
-| Decode, conversation | 105 | **173** | 1.6x |
-| Decode, prose | 73 | **130** | 1.8x |
-| Decode, JSON list | 387 | **1,054** | 2.7x |
-| **Prefill**, 512 tokens | 1,723 | **3,484** | 2.0x |
-| Prefill, 2K | 1,933 | **4,543** | 2.4x |
-| Prefill, 8K | 1,990 | **5,132** | 2.6x |
-| Prefill, 32K | 1,900 | **4,881** | 2.6x |
-| Prefill, 64K | 1,754 | **4,372** | 2.5x |
-| Prefill, 120K | 1,518 | **3,673** | 2.4x |
+| **Decode**, real chat | 144 | **152** | +6% |
+| Decode, conversation | 164 | **168** | +2% |
+| Decode, prose | 119 | **126** | +6% |
+| Decode, JSON list | 967 | **1,047** | +8% |
+| **Prefill**, 512 tokens | 2,344 | **3,630** | +55% |
+| Prefill, 2K | 2,616 | **4,491** | +72% |
+| Prefill, 8K | 2,785 | **5,066** | +82% |
+| Prefill, 32K | 2,597 | **4,747** | +83% |
+| Prefill, 64K | 2,345 | **4,291** | +83% |
+| Prefill, 120K | 1,932 | **3,606** | +87% |
 
-**In daily use expect about 130 to 160 tokens/s.** The JSON list is a best case. Basalt-Ada's decode is 0.10.0's: 0.11.0 crashes on this card with
-Glimmer's drafting on.
+**In daily use expect about 130 to 160 tokens/s.** The JSON list is a best case.
 
 ### Screenshots
 
@@ -85,7 +85,7 @@ Muse Glimmer, 133 tokens/s on average:
 
 <img alt="The Basalt-4090 page with Muse Glimmer: average decode 133.3 tokens per second over seven requests, last prompt 30,377 tokens in 6.12 seconds" src="docs/assets/speed/page-muse-glimmer.webp" width="860">
 
-How it was measured, every run and both Basalt-Ada versions: [docs/rtx-4090.md](docs/rtx-4090.md#measured).
+How it was measured, every run and each Basalt-Ada version: [docs/rtx-4090.md](docs/rtx-4090.md#measured).
 
 ## Quality
 
