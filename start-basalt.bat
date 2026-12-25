@@ -2,8 +2,9 @@
 rem start-basalt.bat                      the model in models\ (a list to choose from when there are several)
 rem start-basalt.bat MODEL.basalt [...]    this model file; dropping one on this file does the same
 rem start-basalt.bat --config FILE [...]   a config file
-rem Anything after that goes to "basalt serve" (--port 8081, say) and wins over the settings tools\start_settings.py picks for the
-rem model: a long context, the 8-bit KV cache, pictures. The first start makes the Python environment in .venv.
+rem Each model has its settings in a file, settings\MODEL.json: tools\start_settings.py makes it at the first start (a long context, the
+rem 8-bit KV cache, pictures), and the cogwheel on Basalt's page changes it. Anything after the model goes to "basalt serve" (--port 8081,
+rem say) and wins over the file. The very first start makes the Python environment in .venv.
 setlocal enabledelayedexpansion
 title Basalt-4090
 cd /d "%~dp0"
@@ -100,11 +101,16 @@ shift
 goto :rest
 :go
 set "SETTINGS="
-for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py "%MODEL%"`) do set "SETTINGS=%%s"
+for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py "%MODEL%"%REST%`) do set "SETTINGS=%%s"
 echo Starting %MODEL%
 echo with %SETTINGS%%REST%
 echo Wait for "loaded", then open http://127.0.0.1:8080 . Stop with Ctrl+C.
+if "%SETTINGS:~0,8%"=="--config" goto :with_file
 bin\basalt.exe serve --model "%MODEL%" %SETTINGS%%REST%
+goto :ended
+:with_file
+echo To change the settings: the cogwheel on that page, then close this window and start again.
+bin\basalt.exe serve %SETTINGS%%REST%
 
 :ended
 if not errorlevel 1 exit /b 0
