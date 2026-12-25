@@ -26,42 +26,63 @@ problems with this fork here, not to them.**
 
 ## Speed
 
-RTX 4090 (450 W), Ryzen 9 7950X, 64 GB RAM, Windows 11, CUDA 13.5. Tokens per second, `basalt-bench`, medians of three runs, int8 KV,
-drafting on, each version in its default settings.
+Both versions ran on the same PC: RTX 4090 (450 W), Ryzen 9 7950X, 64 GB RAM, Windows 11, CUDA 13.5. All figures are tokens per second.
+They compare with **Basalt-Ada 0.10.0**. This version is built on 0.11.0, which was not measured, so part of the gain may come from there.
 
-**Qwen3.8-Flash-Next**, GSQ-RCO IQ3_XXS:
+### Qwen3.8-Flash-Next (125B, GSQ-RCO IQ3_XXS)
 
-| Test | Basalt-Ada 0.10.0 | Basalt-4090 | |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-flash-next-dark.svg">
+  <img alt="Flash-Next before and after: a real chat writes 165 to 194 tokens per second, a new 32K prompt is read at 5,908 to 7,691" src="docs/assets/speed/speed-flash-next-light.svg" width="860">
+</picture>
+
+| | Basalt-Ada 0.10.0 | Basalt-4090 | Gain |
 |---|---:|---:|---:|
-| Writing: conversation | 160 | **211** | +32% |
-| Writing: structured text | 331 | **404** | +22% |
-| Writing: prose | 148 | **186** | +26% |
-| Writing: a real chat, 2K tokens long | 165 | **194** | +17% |
-| Writing: a real chat, 90K tokens long | 150 | **177** | +18% |
-| Prompt, 512 tokens | 1,175 | **1,483** | +26% |
-| Prompt, 4K | 3,674 | **6,043** | +65% |
-| Prompt, 16K | 7,617 | **9,286** | +22% |
-| Prompt, 64K | 7,427 | **9,038** | +22% |
+| **Writing** in a real chat, 2K tokens long | 165 | **194** | +17% |
+| Writing in a real chat, 90K tokens long | 150 | **177** | +18% |
+| Writing, bench: conversation | 160 | **211** | +32% |
+| Writing, bench: prose | 148 | **186** | +26% |
+| Writing, bench: a long JSON list | 331 | **404** | +22% |
+| **Reading** a new prompt of 500 tokens | 907 | **1,068** | +18% |
+| Reading a new prompt of 2K | 2,340 | **2,973** | +27% |
+| Reading a new prompt of 8K | 5,106 | **6,491** | +27% |
+| Reading a new prompt of 32K | 5,908 | **7,691** | +30% |
+| Reading a new prompt of 90K | 7,256 | **9,142** | +26% |
 
-**Muse Glimmer 1.5 30B**, NVFP4:
+**In daily use expect the real-chat rows,** about 175 to 195. They are six different questions one after another, and every new topic needs
+other experts on the card. The bench writes one text at a time, so it gains more. In the first minutes after a start it can be slower still.
 
-| Test | Basalt-Ada 0.10.0 | Basalt-4090 | |
+### Muse Glimmer 1.5 (30B, NVFP4, with its drafter)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-muse-glimmer-dark.svg">
+  <img alt="Muse Glimmer before and after: conversation 105 to 170 tokens per second, an 8K prompt is read at 1,863 to 5,111" src="docs/assets/speed/speed-muse-glimmer-light.svg" width="860">
+</picture>
+
+| | Basalt-Ada 0.10.0 | Basalt-4090 | Gain |
 |---|---:|---:|---:|
-| Writing: conversation | 105 | **170** | 1.6 times |
-| Writing: structured text | 387 | **1,048** | 2.7 times |
-| Writing: prose | 73 | **127** | 1.7 times |
-| Prompt, 512 tokens | 1,365 | **3,570** | 2.6 times |
-| Prompt, 8K | 1,863 | **5,111** | 2.7 times |
-| Prompt, 64K | 1,682 | **4,355** | 2.6 times |
+| **Writing**, bench: conversation | 105 | **170** | 1.6 times |
+| Writing, bench: prose | 73 | **127** | 1.7 times |
+| Writing, bench: a long JSON list | 387 | **1,048** | 2.7 times |
+| **Reading** a prompt of 512 tokens | 1,365 | **3,570** | 2.6 times |
+| Reading a prompt of 2K | 1,716 | **4,515** | 2.6 times |
+| Reading a prompt of 8K | 1,863 | **5,111** | 2.7 times |
+| Reading a prompt of 32K | 1,810 | **4,858** | 2.7 times |
+| Reading a prompt of 64K | 1,682 | **4,355** | 2.6 times |
 
-The two chats are six different questions one after another at temperature 0.6: every new topic needs other experts on the card, so they gain less
-than the bench's single texts. The bench reads each prompt three times. Text Flash-Next has not read before takes longer in either version, because of its table on the SSD;
-there the gain is 18 to 30%: 2,973 against 2,340 tokens/s at 2K, 9,142 against 7,256 at 90K.
+**1,048 is a best case, not what a chat feels like.** The drafter guesses a long, regular JSON list almost word for word; ordinary conversation runs at
+170, and slows to about 125 at 120K tokens of context.
+
+### How it was measured
+
+- Bench rows are medians of three runs of `basalt-bench`. The chat rows are the mean of two rounds at temperature 0.6, the new-prompt rows
+  the mean of two texts.
+- Writing speed depends on how many of the drafted tokens the text accepts: regular JSON the most, prose the fewest.
+- The page's large number is the speed of the last two seconds and jumps with the text. **Average decode** in its Stats tab is the fairer one.
+- The bench's repeated Flash-Next prompts, which read faster (9,038 at 64K), every spread, and what was tried without gain:
+  [docs/rtx-4090.md](docs/rtx-4090.md).
 
 Flash-Next is ready 28 to 34 seconds after the start, Muse Glimmer after 12.
-
-How fast it writes depends on how many of the drafted tokens the text accepts. Structured text (code, JSON) accepts most of them, prose
-the fewest. What changed, how it was measured and what was tried without gain: [docs/rtx-4090.md](docs/rtx-4090.md).
 
 ## Quality
 
