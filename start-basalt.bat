@@ -69,6 +69,7 @@ if exist basalt_config.json (
   goto :ended
 )
 set N=0
+if not exist models mkdir models
 if exist models for /r models %%f in (*.basalt) do (
   set /a N+=1
   set "M!N!=%%f"
