@@ -58,12 +58,18 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         const int64_t available = std::min<int64_t>(room, sl.max_new - sl.produced);
         const bool greedy = sp.greedy || sp.temperature <= 0.0f;
         const bool constrained = sl.guard && sl.guard->on();
-        const int lookup = basalt::spec::SuffixDrafter::lookup_rows(most, s.max_lookup_window(), available, greedy, constrained);
+        bool copies = greedy;
+        if (!copies && !constrained && s.max_lookup_window() > most) {
+            if (sl.sbuf.size() < (size_t) most) sl.sbuf.resize((size_t) most);
+            copies = sl.sfx->propose(most - 1, sl.sbuf.data()) > 0 &&
+                basalt::spec::SuffixDrafter::copies(sl.sfx->last_match(), bpolicy->lookup_rate(sl.sfx->last_match()));
+        }
+        const int lookup = basalt::spec::SuffixDrafter::lookup_rows(most, s.max_lookup_window(), available, copies, constrained);
         const int extra = lone_round && greedy && !constrained
             ? s.solo_series_rows({sl.windows, sl.solo_windows, sl.drafts_offered, sl.drafts_accepted}) : 0;
         const int rows = extra > lookup && extra <= available ? extra : lookup;
         if ((size_t) rows > sl.sbuf.size()) sl.sbuf.resize((size_t) rows);
-        int series = rows > most ? series_window(*sl.sfx, (size_t) sl.produced, rows, sl.sbuf.data(), sl.dr, sl.n_dr) : 0;
+        int series = rows > most && greedy ? series_window(*sl.sfx, (size_t) sl.produced, rows, sl.sbuf.data(), sl.dr, sl.n_dr) : 0;
         // Only the full borrowed shape is worth capturing. A partial match leaves the ordinary lookup policy intact.
         if (rows > lookup && series + 1 != rows) series = 0;
         if (series > 0) {

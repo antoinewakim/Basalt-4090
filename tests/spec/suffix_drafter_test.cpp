@@ -488,6 +488,7 @@ void unit_tests() {
         using S = SuffixDrafter;
         check(S::lookup_rows(4, 16, 100, true, false) == 16, "a lookup can fill the verifier beyond a short neural chain");
         check(S::lookup_rows(4, 16, 100, false, false) == 4, "sampled continuations keep the normal width");
+        check(S::copies(16, 0.95) && !S::copies(15, 0.95) && !S::copies(64, 0.85), "a sampled request copies behind a long match that keeps being accepted");
         check(S::lookup_rows(4, 16, 9, true, false) == 9, "a copied tail respects the remaining output budget");
         check(S::lookup_rows(4, 16, 4, true, false) == 4, "a KV boundary keeps the normal width");
         check(S::lookup_rows(4, 16, 16, true, true) == 4, "constrained requests keep the normal width");

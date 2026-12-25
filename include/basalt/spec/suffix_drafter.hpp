@@ -29,12 +29,16 @@ public:
     static constexpr int WAYS = 8;
     static constexpr int LONG_ORDER = 8;
 
-    /// Only extend greedy copies. A sampled continuation tends to diverge early, leaving most of
-    /// a wide verification unused. Keep the regular window at a short tail or under a grammar.
+    /// Only extend copies: a greedy request's, or a sampled one's while it `copies`. Other sampled text tends to diverge
+    /// early, leaving most of a wide verification unused. Keep the regular window at a short tail or under a grammar.
     static constexpr int lookup_rows(int neural, int lookup, int64_t room, bool greedy, bool constrained) {
         if (!greedy || constrained || room <= neural) return neural;
         return room < lookup ? (int) room : lookup;
     }
+
+    /// Whether a sampled request is copying: a long match behind its tail, and a policy that keeps nearly every draft of
+    /// such matches (DraftPolicy::lookup_rate). Every row draws its own token either way, so the width changes no output.
+    static constexpr bool copies(int match, double rate) { return match >= 2 * LONG_ORDER && rate >= 0.90; }
 
     /// The proposals that let a lookup window replace a drafter's launch: the window's own room (window - 1 tokens) up
     /// to the drafter's fill cap. The cap is LONG_ORDER unless the model raises it (ModelSession::lookup_fill_cap): a
