@@ -124,10 +124,14 @@ void run(const char* name, int window, int64_t cap, int64_t pos0, int rows, doub
     std::vector<float> out(q.size()), again(q.size());
     attend(rows, out.data());
     attend(rows, again.data());
-    // Check every seventh row and the last. The prompt rounds its queries to fp16.
+    // Check every seventh row and the last. The prompt rounds its queries to fp16, and finer over an int8 cache below sm_90:
+    // the reference then has them both ways.
     // Decode keeps the residual as a second term, so compare against the full query.
-    double max_err = 0, sum_sq = 0, ref_sq = 0;
-    double max_relative = 0, worst_ref = 0, worst_out = 0;
+    double max_err = 0, sum_sq = 0, ref_sq = 0, max_relative = 0, worst_ref = 0, worst_out = 0;
+    for (const bool rounded : {true, false}) {
+    if (rounded && decode) continue;
+    if (!rounded && !decode && type != mg::KvType::I8) continue;
+    max_err = sum_sq = ref_sq = 0;
     std::vector<double> s;
     for (int r = 0; r < rows; r = r + 7 < rows || r == rows - 1 ? r + 7 : rows - 1) {
         const int64_t p = pos0 + r, lo = window > 0 ? std::max<int64_t>(0, p - window + 1) : 0;
@@ -139,7 +143,7 @@ void run(const char* name, int window, int64_t cap, int64_t pos0, int rows, doub
             for (int64_t j = lo; j <= p; ++j) {
                 double d = 0;
                 for (int i = 0; i < HD; ++i)
-                    d += (decode ? (double) qr[i] : fp16(qr[i])) * fp16(kf[(size_t) ((j * KV + kh) * HD + i)]);
+                    d += (rounded ? fp16(qr[i]) : (double) qr[i]) * fp16(kf[(size_t) ((j * KV + kh) * HD + i)]);
                 s[(size_t) (j - lo)] = d;
                 mx = std::max(mx, d);
             }
@@ -161,6 +165,10 @@ void run(const char* name, int window, int64_t cap, int64_t pos0, int rows, doub
             }
         }
         if (r == rows - 1) break;
+    }
+    if (!decode && type == mg::KvType::I8)
+        std::printf("  queries %s in the reference: max abs error %.3g, relative rms %.3g\n", rounded ? "rounded to fp16" : "as given", max_err,
+                    std::sqrt(sum_sq / std::max(ref_sq, 1e-300)));
     }
     const double rel = std::sqrt(sum_sq / std::max(ref_sq, 1e-300));
     std::printf("%s: max abs error %.3g, relative rms %.3g\n", name, max_err, rel);

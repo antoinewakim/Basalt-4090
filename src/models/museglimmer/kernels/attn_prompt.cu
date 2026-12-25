@@ -12,6 +12,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
 #include "kv_fp4.cuh"
+#include "qk_int8.cuh"
 
 #include <cuda.h>
 #include <cuda_fp16.h>

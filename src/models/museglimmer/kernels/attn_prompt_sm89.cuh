@@ -1,6 +1,8 @@
 // attn_prompt below sm_90, included by attn_prompt.cu: without tensor copies or transaction barriers, every warp
 // loads a tile of keys and values into one swizzled stage, then the consumer warps run the sm_90 fragment math, so
 // results match it row for row. Cells past the chunks end read as zeros, like the tensor maps out-of-bounds fill.
+// An int8 cache's scores are int8 products (qk_int8.cuh) of its keys' codes, which are staged as stored, a tile's scales behind them.
+constexpr int kAdaKeyRow = HD + 16;   // such a key row's bytes in a stage, padded: a fragment's rows in different banks
 
 template <int KF, int kKeys>
 struct CfgAda {
@@ -16,6 +18,7 @@ __global__ void __launch_bounds__(CfgAda<KF, kKeys>::kThreads, 1)
     attn_prompt_kernel_ada(const PromptArgs a, int rows, int64_t cells, int64_t scale_at) {
     using C = CfgAda<KF, kKeys>;
     static constexpr int KS = HD / 16, NT = HD / 8, NK = kKeys / 8;
+    static constexpr bool kInt = KF == (int) KvType::I8;
     extern __shared__ __align__(1024) uint8_t sm[];
     __half* const tile_kv = reinterpret_cast<__half*>(sm);
     const LayerShape sh = a.sh;
@@ -64,6 +67,11 @@ __global__ void __launch_bounds__(CfgAda<KF, kKeys>::kThreads, 1)
                                      *reinterpret_cast<const unsigned*>(&a2), *reinterpret_cast<const unsigned*>(&a3));
                 } else {   // int8: code times group scale, rounded to fp16 once like the sm_90 path
                     const uint2 w2 = *reinterpret_cast<const uint2*>(crow + (int64_t) h * HD + 8 * c);
+                    if (!part) {   // a key: its codes, and its two scales once
+                        *reinterpret_cast<uint2*>(sm + rr * kAdaKeyRow + 8 * c) = w2;
+                        if (c == 0) reinterpret_cast<uint32_t*>(sm + kKeys * kAdaKeyRow)[rr] = reinterpret_cast<const uint32_t*>(crow + scale_at)[h];
+                        continue;
+                    }
                     const __half* scales = reinterpret_cast<const __half*>(crow + scale_at);
                     const __half sc = scales[h * (HD / kKvGroup) + (8 * c) / kKvGroup];
                     const __half2 sc2 = __half2(sc, sc), bias = __half2(__ushort_as_half(0x6480), __ushort_as_half(0x6480));
@@ -81,13 +89,19 @@ __global__ void __launch_bounds__(CfgAda<KF, kKeys>::kThreads, 1)
                     out = make_uint4(q[0], q[1], q[2], q[3]);
                 }
             }
+            if (kInt && !part) {   // past the cells: zeros
+                *reinterpret_cast<uint2*>(sm + rr * kAdaKeyRow + 8 * c) = make_uint2(0u, 0u);
+                if (c == 0) reinterpret_cast<uint32_t*>(sm + kKeys * kAdaKeyRow)[rr] = 0u;
+                continue;
+            }
             *reinterpret_cast<uint4*>(tile_kv + part * kKeys * HD + sw<kKeys>(rr, 8 * c)) = out;
         }
     };
     const bool computes = wp < active;
     int rlo[2] = {0, 0}, rhi[2] = {0, 0}, rrow[2] = {0, 0}, rhead[2] = {0, 0};
     bool rok[2] = {false, false};
-    unsigned qf[KS][4] = {};
+    unsigned qf[kInt ? 1 : KS][4] = {};
+    qk8::Query q8;
     float o[NT][4];
 #pragma unroll
     for (int i = 0; i < NT; ++i) o[i][0] = o[i][1] = o[i][2] = o[i][3] = 0.f;
@@ -103,8 +117,9 @@ __global__ void __launch_bounds__(CfgAda<KF, kKeys>::kThreads, 1)
             rhi[e] = p;
             rlo[e] = W > 0 ? p - W + 1 : 0;
         }
+        if constexpr (kInt) q8.split([&](int e) { return a.q + ((size_t) rrow[e] * sh.n_head + rhead[e]) * HD; }, t);
 #pragma unroll
-        for (int ks = 0; ks < KS; ++ks)
+        for (int ks = 0; ks < (kInt ? 0 : KS); ++ks)
 #pragma unroll
             for (int r = 0; r < 4; ++r) {
                 const int e = r & 1, d = ks * 16 + 2 * t + (r >> 1) * 8;
@@ -120,8 +135,15 @@ __global__ void __launch_bounds__(CfgAda<KF, kKeys>::kThreads, 1)
         const __half* Kt = tile_kv;
         const __half* Vt = tile_kv + kKeys * HD;
         float s[NK][4] = {};
+        if constexpr (kInt) {
+            const __half* const sk = reinterpret_cast<const __half*>(sm + kKeys * kAdaKeyRow);
 #pragma unroll
-        for (int kb = 0; kb < kKeys / 16; ++kb)
+            for (int kb = 0; kb < kKeys / 16; ++kb)
+                q8.scores(sm + kb * 16 * kAdaKeyRow, kAdaKeyRow, lane, [&](int key, int gr) { return __half2float(sk[2 * (kb * 16 + key) + gr]); },
+                          s[2 * kb], s[2 * kb + 1]);
+        }
+#pragma unroll
+        for (int kb = 0; kb < (kInt ? 0 : kKeys / 16); ++kb)
 #pragma unroll
             for (int ks = 0; ks < KS; ++ks) {
                 unsigned b0, b1, b2, b3;
@@ -214,16 +236,23 @@ void launch_ada(PromptArgs a, int rows, int G, cudaStream_t st) {
 // ---- every warp computes, and the tiles stream in by cp.async while the ones before them are computed. A quantized cache is
 // written out once as fp16 cells for the layer (stage_cells). A position gets the same bits whatever rows it runs with.
 constexpr int kAdaWarps = 12, kAdaKeys = 32, kAdaStages = 4;
+// An int8 cache's keys and their scales stream in as stored, only its values are written out.
+template <bool kInt>
+struct AdaStage {
+    static constexpr int kV = kAdaKeys * HD * 2;   // the values' fp16 tile (swizzled), first
+    static constexpr int kKeyBytes = kInt ? kAdaKeys * kAdaKeyRow : kV, kScaleAt = kV + kKeyBytes;
+    static constexpr int kBytes = kInt ? (kScaleAt + kAdaKeys * (HD / kKvGroup) * 2 + 1023) / 1024 * 1024 : 2 * kV;   // 1024: the swizzle's pattern
+};
 
-// The quantized cells [c0, c0 + n) as fp16 cells side by side at their own index: out[cell][n_kv][HD], keys and values.
+// The quantized cells [c0, c0 + n) as fp16 cells side by side at their own index: out[cell][n_kv][HD], keys (`ko` null: none) and values.
 template <int KF>
 __global__ void __launch_bounds__(256) stage_cells_kernel(const uint8_t* __restrict__ kc, const uint8_t* __restrict__ vc, int64_t cs, int64_t vcs, int64_t c0,
                                                           int64_t n, int n_kv, int64_t scale_at, uint4* __restrict__ ko, uint4* __restrict__ vo) {
     const int per = n_kv * (HD / 8);   // 8 values a thread
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= 2 * n * per) return;
-    const bool val = i >= n * per;
-    const int64_t j = val ? i - n * per : i, cell = c0 + j / per;
+    if (i >= (ko ? 2 : 1) * n * per) return;
+    const bool val = !ko || i >= n * per;
+    const int64_t j = ko && val ? i - n * per : i, cell = c0 + j / per;
     const int c = (int) (j % per), h = c / (HD / 8), at = c % (HD / 8);
     const uint8_t* const row = (val ? vc + cell * vcs : kc + cell * cs);
     uint4 out;
@@ -256,9 +285,12 @@ __global__ void __launch_bounds__(256) stage_cells_kernel(const uint8_t* __restr
     (val ? vo : ko)[cell * per + c] = out;
 }
 
+template <bool kInt>
 __global__ void __launch_bounds__(kAdaWarps * 32, 1) attn_prompt_stream_kernel(const PromptArgs a, int rows, int64_t cells, const uint8_t* __restrict__ kb,
                                                                               const uint8_t* __restrict__ vb, int64_t cs, int64_t vcs) {
-    constexpr int KS = HD / 16, NT = HD / 8, NK = kAdaKeys / 8, TILE = 2 * kAdaKeys * HD * 2, NTH = kAdaWarps * 32;
+    using SG = AdaStage<kInt>;
+    constexpr int KS = HD / 16, NT = HD / 8, NK = kAdaKeys / 8, TILE = SG::kBytes, NTH = kAdaWarps * 32;
+    constexpr int kVAt = kInt ? 0 : SG::kV, kKAt = kInt ? SG::kV : 0;   // the tiles in a stage
     extern __shared__ __align__(1024) uint8_t sm[];
     const LayerShape sh = a.sh;
     const int G = sh.n_head / sh.n_kv, Wn = sh.window;
@@ -274,6 +306,24 @@ __global__ void __launch_bounds__(kAdaWarps * 32, 1) attn_prompt_stream_kernel(c
             int c0 = tile * kAdaKeys - kbase;
             c0 = c0 >= cap ? c0 - cap : c0;
             uint8_t* const st = sm + ((tile - t0) % kAdaStages) * TILE;
+            if constexpr (kInt) {
+#pragma unroll 1
+                for (int x = tid; x < kAdaKeys * (HD / 8 + HD / 16); x += NTH) {   // the values' halves, then the keys' codes
+                    const bool key = x >= kAdaKeys * (HD / 8);
+                    const int y = key ? x - kAdaKeys * (HD / 8) : x, per_row = key ? HD / 16 : HD / 8, rr = y / per_row, c = y % per_row;
+                    const int64_t cell = (int64_t) c0 + rr, at = min(cell, cells - 1);
+                    const uint8_t* const src = key ? kb + at * cs + (int64_t) h * HD + 16 * c : vb + at * vcs + (int64_t) h * HD * 2 + 16 * c;
+                    void* const to = key ? (void*) (st + kKAt + rr * kAdaKeyRow + 16 * c) : (void*) (reinterpret_cast<__half*>(st) + sw<kAdaKeys>(rr, 8 * c));
+                    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(su32(to)), "l"(src), "r"(cell < cells ? 16 : 0) : "memory");
+                }
+                if (tid < kAdaKeys) {   // a key's two group scales
+                    const int64_t cell = (int64_t) c0 + tid;
+                    asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;" ::"r"(su32(st + SG::kScaleAt + 4 * tid)),
+                                 "l"(kb + min(cell, cells - 1) * cs + (int64_t) sh.n_kv * HD + 4 * h), "r"(cell < cells ? 4 : 0) : "memory");
+                }
+                asm volatile("cp.async.commit_group;" ::: "memory");
+                return;
+            }
             __half* const dst = reinterpret_cast<__half*>(st);
 #pragma unroll 1
             for (int x = tid; x < 2 * kAdaKeys * (HD / 8); x += NTH) {
@@ -288,7 +338,8 @@ __global__ void __launch_bounds__(kAdaWarps * 32, 1) attn_prompt_stream_kernel(c
     };
     int rlo[2] = {0, 0}, rhi[2] = {0, 0}, rrow[2] = {0, 0}, rhead[2] = {0, 0};
     bool rok[2] = {false, false};
-    unsigned qf[KS][4] = {};
+    unsigned qf[kInt ? 1 : KS][4] = {};
+    qk8::Query q8;
     float o[NT][4];
 #pragma unroll
     for (int i = 0; i < NT; ++i) o[i][0] = o[i][1] = o[i][2] = o[i][3] = 0.f;
@@ -305,34 +356,47 @@ __global__ void __launch_bounds__(kAdaWarps * 32, 1) attn_prompt_stream_kernel(c
             rhi[e] = (int) a.pos0 + rrow[e];
             rlo[e] = Wn > 0 ? rhi[e] - Wn + 1 : 0;
         }
+        if constexpr (kInt) {
+            q8.split([&](int e) { return a.q + ((size_t) rrow[e] * sh.n_head + rhead[e]) * HD; }, t);
+        } else {
 #pragma unroll
-        for (int ks = 0; ks < KS; ++ks)
+            for (int ks = 0; ks < KS; ++ks)
 #pragma unroll
-            for (int r = 0; r < 4; ++r) {
-                const int e = r & 1, d = ks * 16 + 2 * t + (r >> 1) * 8;
-                const float2 v = *reinterpret_cast<const float2*>(a.q + ((size_t) rrow[e] * sh.n_head + rhead[e]) * HD + d);
-                qf[ks][r] = h2(v.x, v.y);
-            }
+                for (int r = 0; r < 4; ++r) {
+                    const int e = r & 1, d = ks * 16 + 2 * t + (r >> 1) * 8;
+                    const float2 v = *reinterpret_cast<const float2*>(a.q + ((size_t) rrow[e] * sh.n_head + rhead[e]) * HD + d);
+                    qf[ks][r] = h2(v.x, v.y);
+                }
+        }
     }
     for (int tile = t0; tile <= t1; ++tile) {
         asm volatile("cp.async.wait_group %0;" ::"n"(kAdaStages - 2) : "memory");
         __syncthreads();   // the tile is in, and every warp is done with the one whose place the next copy takes
         load(tile + kAdaStages - 1);
         if (!computes) continue;
-        const __half* const Kt = reinterpret_cast<const __half*>(sm + ((tile - t0) % kAdaStages) * TILE);
-        const __half* const Vt = Kt + kAdaKeys * HD;
+        const uint8_t* const St = sm + ((tile - t0) % kAdaStages) * TILE;
+        const __half* const Kt = reinterpret_cast<const __half*>(St + kKAt);
+        const __half* const Vt = reinterpret_cast<const __half*>(St + kVAt);
         float p[2][NK][2];
         {
             float s[NK][4] = {};
+            if constexpr (kInt) {
+                const __half* const sk = reinterpret_cast<const __half*>(St + SG::kScaleAt);
 #pragma unroll
-            for (int kb2 = 0; kb2 < kAdaKeys / 16; ++kb2)
+                for (int kb2 = 0; kb2 < kAdaKeys / 16; ++kb2)
+                    q8.scores(St + kKAt + kb2 * 16 * kAdaKeyRow, kAdaKeyRow, lane, [&](int key, int gr) { return __half2float(sk[2 * (kb2 * 16 + key) + gr]); },
+                              s[2 * kb2], s[2 * kb2 + 1]);
+            } else {
 #pragma unroll
-                for (int ks = 0; ks < KS; ++ks) {
-                    unsigned b0, b1, b2, b3;
-                    ldsm4(b0, b1, b2, b3, Kt + sw<kAdaKeys>(kb2 * 16 + (lane & 7) + ((lane >> 4) << 3), ks * 16 + ((lane >> 3) & 1) * 8));
-                    mma(s[2 * kb2], qf[ks], b0, b1);
-                    mma(s[2 * kb2 + 1], qf[ks], b2, b3);
-                }
+                for (int kb2 = 0; kb2 < kAdaKeys / 16; ++kb2)
+#pragma unroll
+                    for (int ks = 0; ks < KS; ++ks) {
+                        unsigned b0, b1, b2, b3;
+                        ldsm4(b0, b1, b2, b3, Kt + sw<kAdaKeys>(kb2 * 16 + (lane & 7) + ((lane >> 4) << 3), ks * 16 + ((lane >> 3) & 1) * 8));
+                        mma(s[2 * kb2], qf[ks], b0, b1);
+                        mma(s[2 * kb2 + 1], qf[ks], b2, b3);
+                    }
+            }
 #pragma unroll
             for (int e = 0; e < 2; ++e) {
                 float v[NK][2], mx = -INFINITY;
@@ -397,9 +461,10 @@ __global__ void __launch_bounds__(kAdaWarps * 32, 1) attn_prompt_stream_kernel(c
     }
 }
 
-// The streaming kernel, a quantized cache's cells written out into `ks`, `vs` (`bytes` each) first. False when they do not fit there.
+// The streaming kernel, a quantized cache's cells written out into `ks`, `vs` (`bytes` each) first (of an int8 one the values alone). False when they do not fit there.
 template <int KF>
 bool launch_ada_stream(PromptArgs a, int rows, int G, void* ks, void* vs, size_t bytes, cudaStream_t st) {
+    constexpr bool kInt = KF == (int) KvType::I8;
     SegKv& kv = a.kv;
     const int64_t cb = kv_cell_bytes((KvType) KF, a.sh.n_kv, HD), wide = (int64_t) a.sh.n_kv * HD * 2;
     if (kv.cs == 0) kv.cs = cb;
@@ -410,14 +475,15 @@ bool launch_ada_stream(PromptArgs a, int rows, int G, void* ks, void* vs, size_t
     int64_t cs = kv.cs, vcs = kv.vcs;
     if constexpr (KF != (int) KvType::F16) {
         if (ks == nullptr || vs == nullptr || (size_t) (cells * wide) > bytes) return false;
-        const int64_t scale_at = (int64_t) a.sh.n_kv * (KF == (int) KvType::N4 ? HD / 2 : HD), n = 2 * cells * a.sh.n_kv * (HD / 8);
-        stage_cells_kernel<KF><<<(unsigned) ((n + 255) / 256), 256, 0, st>>>(kb, vb, cs, vcs, 0, cells, a.sh.n_kv, scale_at, static_cast<uint4*>(ks),
-                                                                            static_cast<uint4*>(vs));
-        kb = static_cast<const uint8_t*>(ks), vb = static_cast<const uint8_t*>(vs), cs = vcs = wide;
+        const int64_t scale_at = (int64_t) a.sh.n_kv * (KF == (int) KvType::N4 ? HD / 2 : HD), n = (kInt ? 1 : 2) * cells * a.sh.n_kv * (HD / 8);
+        stage_cells_kernel<KF><<<(unsigned) ((n + 255) / 256), 256, 0, st>>>(kb, vb, cs, vcs, 0, cells, a.sh.n_kv, scale_at,
+                                                                            kInt ? nullptr : static_cast<uint4*>(ks), static_cast<uint4*>(vs));
+        vb = static_cast<const uint8_t*>(vs), vcs = wide;
+        if (!kInt) kb = static_cast<const uint8_t*>(ks), cs = wide;
     }
     const dim3 grid((unsigned) shape(a, rows, G, kAdaWarps));
-    constexpr int smem = kAdaStages * 2 * kAdaKeys * HD * 2;
-    cudaFuncSetAttribute(attn_prompt_stream_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
-    attn_prompt_stream_kernel<<<grid, kAdaWarps * 32, smem, st>>>(a, rows, cells, kb, vb, cs, vcs);
+    constexpr int smem = kAdaStages * AdaStage<kInt>::kBytes;
+    cudaFuncSetAttribute(attn_prompt_stream_kernel<kInt>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+    attn_prompt_stream_kernel<kInt><<<grid, kAdaWarps * 32, smem, st>>>(a, rows, cells, kb, vb, cs, vcs);
     return true;
 }

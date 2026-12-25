@@ -342,7 +342,7 @@ void prompt_staged_bitwise(mg::KvType kt, const char* label, int window, int64_t
     uint32_t k_short = 0, v_short = 0;
     ck(cudaMemcpy(&k_short, sk, 4, cudaMemcpyDeviceToHost));
     ck(cudaMemcpy(&v_short, sv, 4, cudaMemcpyDeviceToHost));
-    // Staged path (exact stage_bytes must write both planes and match inline bitwise).
+    // Staged path (exact stage_bytes must write both planes, below sm_90 an int8 cache's values alone, and match inline bitwise).
     a.out = dout_s, a.stage_bytes = stage_bytes;
     mg::attn_prompt(a, (int) rows, nullptr);
     uint32_t k_used = 0, v_used = 0;
@@ -352,7 +352,11 @@ void prompt_staged_bitwise(mg::KvType kt, const char* label, int window, int64_t
     const std::vector<float> os = down(dout_s, q.size()), oi = down(dout_i, q.size());
     const bool eq = std::memcmp(os.data(), oi.data(), q.size() * sizeof(float)) == 0;
     const bool fallback_ok = (k_short == 0x7f7f7f7fu) && (v_short == 0x7f7f7f7fu);
-    const bool written_ok = (k_used != 0x7f7f7f7fu) && (v_used != 0x7f7f7f7fu);
+    int major = 0, minor = 0;
+    ck(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0));
+    ck(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, 0));
+    const bool keys_as_stored = kt == mg::KvType::I8 && major * 10 + minor < 90;
+    const bool written_ok = ((k_used != 0x7f7f7f7fu) != keys_as_stored) && (v_used != 0x7f7f7f7fu);
     char what[128];
     std::snprintf(what, sizeof what, "prompt staged == inline bitwise + fallback (%s, %s)", label, kind);
     check(eq && fallback_ok && written_ok, what);

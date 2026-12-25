@@ -9,6 +9,7 @@
 // is online, in fp32, base 2. (The prompt attention is attn_prompt.cu.)
 #include "attn_split.cuh"
 #include "kv_fp4.cuh"
+#include "qk_int8.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
 
@@ -120,7 +121,8 @@ __device__ __forceinline__ float quad_sum(float v) {
 // int8 one's raw rows are staged two tiles ahead and converted to fp16 tiles one tile ahead, so a tile costs one barrier
 // either way. A one-row block (RG 1) over an E4M3 or int8 cache stages its raw rows a tile ahead and converts
 // each key and value as its fragment reads it, the conversion of the tiles' (so the same fp16 values reach the tensor
-// cores): a third of the shared memory, so an SM holds a few times the blocks.
+// cores): a third of the shared memory, so an SM holds a few times the blocks. An int8 cache's keys are never converted: its
+// scores are int8 products of the codes (qk_int8.cuh), which a tile then holds in its keys' place, a row's scales behind them.
 template <int RG, int KF, int kKeys = kDecKeys>
 __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(MmaArgs a, int rows) {
     using C = Cfg<RG, kKeys>;
@@ -135,10 +137,11 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
     const int g = lane >> 2, t = lane & 3;
     const int W = sh.window;
     // RG rows of one segment a block (a warp a row), chunk ch of each: the tiles of their keys' union [kmin, kmax] staged
-    // once, each warp computing its own row's tiles as a block of one row would
+    // once, each warp computing its own row's tiles as a block of one row would. A tree's rows share the tiles before the window
+    // (the keys before w0); from there each row's tiles are staged one row after the other, from its ancestors' cells.
     const int r0 = (blockIdx.y / sh.n_kv) * RG;
     const int h = blockIdx.y % sh.n_kv, ch = blockIdx.x;
-    int kmin = INT_MAX, kmax = -1, wlo = 0, whi = -1;
+    int kmin = INT_MAX, kmax = -1, wlo = 0, whi = -1, w0 = INT_MAX;
     for (int j = 0; j < RG && r0 + j < rows; ++j) {
         const Split sp = split_of(a.pos[r0 + j], W);
         const int64_t start = ch * sp.len;
@@ -146,6 +149,7 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
         const int lo = (int) (sp.lo + start), hi = (int) (sp.lo + min(start + sp.len, sp.n) - 1);
         kmin = min(kmin, lo), kmax = max(kmax, hi);
         if (j == rg) wlo = lo, whi = hi;
+        if (a.tree) w0 = min(w0, a.tree[(size_t) (r0 + j) * kTreeSlots]);
     }
     if (kmax < 0) return;
     const int r = r0 + rg < rows ? r0 + rg : r0;
@@ -165,49 +169,66 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
         rlo[e] = wlo, rhi[e] = whi;
     }
     const int t0 = kmin / kKeys, t1 = kmax / kKeys;
+    // the block's steps: the shared tiles [t0, ts), then each of [ts, t1] once a row
+    const int ts = min(t1 + 1, max(t0, w0 / kKeys)), shared = ts - t0, steps = shared + (t1 + 1 - ts) * RG;
+    struct Step {
+        int tile, lo, hi;       // its keys that are read
+        const int32_t* tt;      // the row's tree, or null: every key at its own position
+    };
+    const auto step_of = [&](int i) -> Step {
+        if (i < shared) return {t0 + i, kmin, kmax, nullptr};
+        const int j = (i - shared) % RG, tile = ts + (i - shared) / RG;
+        if (r0 + j >= rows) return {tile, 0, -1, nullptr};
+        const Split sp = split_of(a.pos[r0 + j], W);
+        const int64_t start = ch * sp.len;
+        if (start >= sp.n) return {tile, 0, -1, nullptr};
+        return {tile, (int) (sp.lo + start), (int) (sp.lo + min(start + sp.len, sp.n) - 1), a.tree + (size_t) (r0 + j) * kTreeSlots};
+    };
     // the queries as A fragments: 8 steps of 16 dims, as two fp16 terms (the rounding and what it leaves), so the scores
     // keep the fp32 queries' precision
-    unsigned qf[KS][4], ql[KS][4];
+    constexpr bool kInt = KF == (int) KvType::I8;
+    unsigned qf[kInt ? 1 : KS][4], ql[kInt ? 1 : KS][4];
+    qk8::Query q8;
 
     constexpr bool kDirect = KF == (int) KvType::F16;
-    const int32_t* tt = a.tree ? a.tree + (size_t) rrow[0] * kTreeSlots : nullptr;   // a one-row block's tree
-    const bool prefix = !tt || kmax < tt[0];
-    const auto cell_of = [&](int key) {
-        const int64_t cell = prefix ? key : tree_cell(tt, key);
+    const auto cell_of = [&](const Step& st, int key) {
+        const int64_t cell = st.tt ? tree_cell(st.tt, key) : key;
         // A wrap implies that cap fits in the position's 32 bits too.
         return cell < cache.cap ? cell : (int64_t) ((unsigned) cell % (unsigned) cache.cap);
     };
-    const auto stage_tiles = [&](int tile, int buf) {   // fp16: the rows into the tiles
+    const auto stage_tiles = [&](int step, int buf) {   // fp16: the rows into the tiles
         constexpr int per_row = HD / 8, n = 2 * kKeys * per_row;
+        const Step st = step_of(step);
         __half* kt = reinterpret_cast<__half*>(sm + buf * C::kTile);
         for (int i = tid; i < n; i += C::kThreads) {
             const int isv = i >= kKeys * per_row, rem = isv ? i - kKeys * per_row : i, j = rem / per_row, c = rem - j * per_row;
-            const int key = tile * kKeys + j;
-            const bool ok = key >= kmin && key <= kmax;
+            const int key = st.tile * kKeys + j;
+            const bool ok = key >= st.lo && key <= st.hi;
             const __half* src = static_cast<const __half*>(isv ? cache.v : cache.k) +
-                                kv_elem(isv ? cache.vcs : cache.cs, ok ? cell_of(key) : 0, sh.n_kv, h, HD, 2) + 8 * c;
+                                kv_elem(isv ? cache.vcs : cache.cs, ok ? cell_of(st, key) : 0, sh.n_kv, h, HD, 2) + 8 * c;
             cp16(kt + (isv ? kKeys * C::kLd : 0) + j * C::kLd + 8 * c, src, ok);
         }
     };
     // E4M3, int8: the codes (and scales) of a tile's key and value rows as stored
-    const auto stage_raw = [&](int tile, int buf) {
+    const auto stage_raw = [&](int step, int buf) {
+        const Step st = step_of(step);
         if constexpr (KF == (int) KvType::N4) {   // NVFP4: a row's 64 code bytes of head h, then its 8 scale bytes, in a 128-byte raw row
             constexpr int per_row = HD / 32, n = 2 * kKeys * per_row;
             constexpr int64_t head_bytes = HD / 2;
             uint8_t* raw = sm + R::kOff + buf * R::kStage;
             for (int i = tid; i < n; i += C::kThreads) {
                 const int isv = i >= kKeys * per_row, rem = isv ? i - kKeys * per_row : i, j = rem / per_row, c = rem - j * per_row;
-                const int key = tile * kKeys + j;
-                const bool ok = key >= kmin && key <= kmax;
+                const int key = st.tile * kKeys + j;
+                const bool ok = key >= st.lo && key <= st.hi;
                 const uint8_t* src = static_cast<const uint8_t*>(isv ? cache.v : cache.k) +
-                                     kv_elem(isv ? cache.vcs : cache.cs, ok ? cell_of(key) : 0, sh.n_kv, h, (int) head_bytes, 1) + 16 * c;
+                                     kv_elem(isv ? cache.vcs : cache.cs, ok ? cell_of(st, key) : 0, sh.n_kv, h, (int) head_bytes, 1) + 16 * c;
                 cp16(raw + (isv * kKeys + j) * R::kRow + 16 * c, src, ok);
             }
             for (int i = tid; i < 2 * kKeys; i += C::kThreads) {
-                const int isv = i >= kKeys, j = isv ? i - kKeys : i, key = tile * kKeys + j;
-                const bool ok = key >= kmin && key <= kmax;
+                const int isv = i >= kKeys, j = isv ? i - kKeys : i, key = st.tile * kKeys + j;
+                const bool ok = key >= st.lo && key <= st.hi;
                 const uint8_t* src = static_cast<const uint8_t*>(isv ? cache.v : cache.k) +
-                                     kv_elem(isv ? cache.vcs : cache.cs, ok ? cell_of(key) : 0, sh.n_kv, 0, (int) head_bytes, 1) +
+                                     kv_elem(isv ? cache.vcs : cache.cs, ok ? cell_of(st, key) : 0, sh.n_kv, 0, (int) head_bytes, 1) +
                                      (int64_t) sh.n_kv * head_bytes + h * (HD / kKvGroup4);
                 cp8(raw + i * R::kRow + (int) head_bytes, src, ok);
             }
@@ -220,9 +241,9 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
         const int64_t k_stride = cache.cs ? cache.cs : span, v_stride = cache.vcs ? cache.vcs : span;
         for (int i = tid; i < n; i += C::kThreads) {
             const int j = i / per_row, c = i - j * per_row;
-            const int key = tile * kKeys + j;
-            const bool ok = key >= kmin && key <= kmax;
-            const int64_t cell = ok ? cell_of(key) : 0;
+            const int key = st.tile * kKeys + j;
+            const bool ok = key >= st.lo && key <= st.hi;
+            const int64_t cell = ok ? cell_of(st, key) : 0;
             const uint8_t* k = static_cast<const uint8_t*>(cache.k) + cell * k_stride + (int64_t) h * HD;
             const uint8_t* v = static_cast<const uint8_t*>(cache.v) + cell * v_stride + (int64_t) h * HD;
             cp16(raw + j * R::kRow + 16 * c, k + 16 * c, ok);
@@ -231,10 +252,10 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
         if constexpr (KF == (int) KvType::I8) {   // each row's ng scales of head h: 4 bytes a row (ng = 2)
             static_assert(HD / kKvGroup == 2, "a row's scales in one 4-byte copy");
             for (int i = tid; i < 2 * kKeys; i += C::kThreads) {
-                const int isv = i >= kKeys, j = isv ? i - kKeys : i, key = tile * kKeys + j;
-                const bool ok = key >= kmin && key <= kmax;
+                const int isv = i >= kKeys, j = isv ? i - kKeys : i, key = st.tile * kKeys + j;
+                const bool ok = key >= st.lo && key <= st.hi;
                 const uint8_t* src = static_cast<const uint8_t*>(isv ? cache.v : cache.k) +
-                                     (ok ? cell_of(key) : 0) * (isv ? v_stride : k_stride) + span + h * ng * 2;
+                                     (ok ? cell_of(st, key) : 0) * (isv ? v_stride : k_stride) + span + h * ng * 2;
                 cp4(raw + R::kCodes + i * ng * 2, src, ok);
             }
         }
@@ -252,6 +273,12 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
                 continue;
             }
             const uint2 w2 = *reinterpret_cast<const uint2*>(raw + r * HD + 8 * c);
+            if (kInt && r < kKeys) {
+                uint8_t* const row = reinterpret_cast<uint8_t*>(kt + r * C::kLd);
+                *reinterpret_cast<uint2*>(row + 8 * c) = w2;
+                if (c == 0) *reinterpret_cast<uint32_t*>(row + HD) = reinterpret_cast<const uint32_t*>(raw + C::kRawCodes)[r];
+                continue;
+            }
             const unsigned w[2] = {w2.x, w2.y};
             __half2 o2[4];
             if constexpr (KF == (int) KvType::F8) {
@@ -292,6 +319,18 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
     // the tile's scores (keys at Kt) into s, then (soft_pv) the online softmax and its values (at Vt) into o; R::kFrag:
     // Kt and Vt both point at the tile's raw stage
     const auto qk = [&](const __half* Kt, float (&s)[kKeys / 8][4]) {
+        if constexpr (kInt) {
+            const uint8_t* const K = reinterpret_cast<const uint8_t*>(Kt);
+            constexpr int stride = R::kFrag ? R::kRow : 2 * C::kLd;
+#pragma unroll
+            for (int kb = 0; kb < kKeys / 16; ++kb)
+                q8.scores(K + kb * 16 * stride, stride, lane, [&](int key, int gr) {
+                    const int row = kb * 16 + key;
+                    return __half2float(R::kFrag ? reinterpret_cast<const __half*>(K + R::kCodes)[2 * row + gr]
+                                                 : reinterpret_cast<const __half*>(K + row * stride + HD)[gr]);
+                }, s[2 * kb], s[2 * kb + 1]);
+            return;
+        }
 #pragma unroll
         for (int kb = 0; kb < kKeys / 16; ++kb)
 #pragma unroll
@@ -366,18 +405,19 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
     };
 
     if constexpr (kDirect) {
-        stage_tiles(t0, 0);
+        stage_tiles(0, 0);
     } else if constexpr (R::kFrag) {
-        stage_raw(t0, 0);
+        stage_raw(0, 0);
     } else {   // Two copy groups let the first tile convert while the second loads.
-        stage_raw(t0, 0);
+        stage_raw(0, 0);
         cp_commit();
-        if (t0 < t1) stage_raw(t0 + 1, 1);
+        if (steps > 1) stage_raw(1, 1);
     }
     cp_commit();
     // Form the query fragments while the cache tiles load.
+    if constexpr (kInt) q8.split([&](int e) { return a.q + ((size_t) rrow[e] * sh.n_head + rhead[e]) * HD; }, t);
 #pragma unroll
-    for (int ks = 0; ks < KS; ++ks)
+    for (int ks = 0; ks < (kInt ? 0 : KS); ++ks)
 #pragma unroll
         for (int r = 0; r < 4; ++r) {
             const int e = r & 1, d = ks * 16 + 2 * t + (r >> 1) * 8;
@@ -393,21 +433,21 @@ __global__ void __launch_bounds__(Cfg<RG, kKeys>::kThreads, 1) attn_mma_kernel(M
         __syncthreads();
         convert(0, 0);
     }
-    for (int tile = t0; tile <= t1; ++tile) {
-        const int buf = (int) ((tile - t0) & 1);
+    for (int i = 0; i < steps; ++i) {
+        const int buf = i & 1, own = i < shared ? rg : (i - shared) % RG, tile = i < shared ? t0 + i : ts + (i - shared) / RG;
         cp_wait<0>();
         __syncthreads();   // the tile is in (fp16: its rows; else converted, and the next one's raw rows); every warp is
                            // done with the last tile
         if constexpr (kDirect) {
-            if (tile < t1) stage_tiles(tile + 1, buf ^ 1);
+            if (i + 1 < steps) stage_tiles(i + 1, buf ^ 1);
         } else if constexpr (R::kFrag) {
-            if (tile < t1) stage_raw(tile + 1, buf ^ 1);
-        } else if (tile < t1) {
-            if (tile + 1 < t1) stage_raw(tile + 2, buf);
+            if (i + 1 < steps) stage_raw(i + 1, buf ^ 1);
+        } else if (i + 1 < steps) {
+            if (i + 2 < steps) stage_raw(i + 2, buf);
             convert(buf ^ 1, buf ^ 1);
         }
         cp_commit();
-        if (!wact || tile < wt0 || tile > wt1) continue;   // another row's tile
+        if (!wact || own != rg || tile < wt0 || tile > wt1) continue;   // another row's tile
         float s[kKeys / 8][4] = {};
         if constexpr (R::kFrag) {
             const __half* Rt = reinterpret_cast<const __half*>(sm + buf * R::kStage);
@@ -464,8 +504,10 @@ void attn_chunks(const Attn& d, int rows, cudaStream_t st) {
     a.q = d.q, a.pos = d.pos, a.sh = d.sh, a.kv = d.kv, a.kv_type = d.kv_type, a.tree = d.tree;
     a.out = d.scratch;
     const int64_t keys = d.sh.window > 0 && d.max_keys > d.sh.window ? d.sh.window : d.max_keys;
-    // a window's rows share their tiles: kDecRows rows of one segment a block (a tree's rows each read their own keys)
-    const int rg = rows > 1 && !d.tree && d.kv.at.n == 0 ? kDecRows : 1;
+    // a window's rows share their tiles: kDecRows rows of one segment a block (a tree's, those before the window: slower over
+    // few keys, where a row's own tiles are many of them)
+    constexpr int64_t kTreeShared = 4096;
+    const int rg = rows > 1 && d.kv.at.n == 0 && (!d.tree || keys > kTreeShared) ? kDecRows : 1;
     const dim3 grid((unsigned) chunk_bound(keys), (unsigned) ((rows + rg - 1) / rg * d.sh.n_kv));
     if (rg > 1) launch<kDecRows>(a, rows, grid, st);
     else launch<1>(a, rows, grid, st);

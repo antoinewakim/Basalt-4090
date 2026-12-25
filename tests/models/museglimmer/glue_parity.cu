@@ -261,6 +261,29 @@ void merge(int rows, int window, int pos0, mg::KvType kt, std::mt19937& g) {
         ok(what, rows, aa, ab, (size_t) rows * H * hd * 2);
         cudaFree(tree);
     }
+    if (rows > 1) {   // a tree with branches (row r's parent (r - 1) / 2, its cell at w0 + r): its rows together, each row alone
+        std::vector<int32_t> path((size_t) rows * mg::kTreeSlots, INT32_MAX);   // past a row's own entry: never read
+        for (int r = 0; r < rows; ++r) {
+            int depth = 0;
+            for (int u = r; u > 0; u = (u - 1) / 2) ++depth;
+            int32_t* t = path.data() + r * mg::kTreeSlots;
+            t[0] = pos0, pos[r] = pos0 + depth;
+            for (int u = r, j = depth; j >= 0; u = (u - 1) / 2, --j) t[1 + j] = pos0 + u;
+        }
+        cudaMemcpy(dp, pos.data(), pos.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
+        int32_t* tree = up(path);
+        a.tree = tree, a.act = ab;
+        mg::attn_decode(a, rows, nullptr);
+        for (int r = 0; r < rows; ++r) {
+            mg::Attn one = a;
+            one.q = dq + (size_t) r * H * hd, one.pos = dp + r, one.gate = dg + (size_t) r * H * hd, one.tree = tree + r * mg::kTreeSlots;
+            one.act = aa + (size_t) r * H * hd;
+            mg::attn_decode(one, 1, nullptr);
+        }
+        std::snprintf(what, sizeof what, "tree rows alone kv %d window %d pos %d", (int) kt, window, pos0);
+        ok(what, rows, aa, ab, (size_t) rows * H * hd * 2);
+        cudaFree(tree);
+    }
     for (void* p : {(void*) dq, (void*) dg, (void*) dk, (void*) dv, (void*) dp, (void*) scr, (void*) aa, (void*) ab}) cudaFree(p);
 }
 
