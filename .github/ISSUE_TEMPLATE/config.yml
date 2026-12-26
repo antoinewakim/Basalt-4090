@@ -1,8 +1,1 @@
 blank_issues_enabled: true
-contact_links:
-  - name: Upstream Basalt (Blackwell sm_120)
-    url: https://github.com/jesdga95/basalt/issues
-    about: For questions about Basalt itself or RTX 50-series cards
-  - name: Basalt-Ada (other RTX 40-series cards)
-    url: https://github.com/KurrynDev13/Basalt-Ada/issues
-    about: For the other 40-series cards, Linux and several cards

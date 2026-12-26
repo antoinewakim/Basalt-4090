@@ -81,9 +81,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
 | Mistral 5 Nano Preview, MXFP4 | **Tested** |
 | Muse Glimmer 1.5 30B, NVFP4 | **Tested** |
 | Qwen4-35B-A3B | Runs on Flash-Next's code; not tuned yet. Hopefully next |
-| Basalt's other models, other RTX 40-series cards | Use [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) |
-| RTX 50-series | Use [official Basalt](https://github.com/jesdga95/basalt) |
-| RTX 30-series and older, AMD, Intel | Not supported. [Strata](https://github.com/Niko1221/Strata) supports many of these |
+| Other cards, Basalt's other models | Not supported in this version |
 
 ## What you need
 

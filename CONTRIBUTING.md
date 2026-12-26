@@ -3,11 +3,9 @@
 Basalt-4090 makes [Basalt](https://github.com/jesdga95/basalt) fast on one card, the RTX 4090 (`sm_89`), without changing the answers. It is
 built on [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada).
 
-## Where a change belongs
+## What belongs here
 
-- **Here:** anything that makes a model faster, better or easier to use on an RTX 4090 under Windows, and problems with this fork.
-- **[Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada):** other 40-series cards, several cards, Linux.
-- **[Basalt](https://github.com/jesdga95/basalt):** 50-series cards, new models.
+Anything that makes a model faster, better or easier to use on an RTX 4090 under Windows, and fixes for this fork.
 
 ## Reports
 
