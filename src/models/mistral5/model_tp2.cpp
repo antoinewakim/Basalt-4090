@@ -705,7 +705,7 @@ model::Result Mistral5Model::plan_tp2(const model::LoadRequest& req, core::LoadP
             kreads.push_back({sd->offset, ksplit_jobs_[jn1 + 1].stage_off, sd->bytes});
         }
         mtp_ = true;
-        drafts_ = std::min({req.spec - 1, g.mtp_depth, kDraftDepth});
+        drafts_ = std::min({req.spec - 1, g.mtp_depth, kMaxDrafts});
         if (!draft_vocab_tp2(err)) return fail(err);
         const size_t sb0 = bk::mx_screen_bytes((int) E, dhead_[0].rows);
         const size_t sb1 = bk::mx_screen_bytes((int) E, dhead_[1].rows);
