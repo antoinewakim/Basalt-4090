@@ -259,6 +259,9 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     return {};
 }
 
+constexpr uint64_t kImageSpare = 128ull << 20;   // lent beside the image encoder's buffers
+constexpr int kImageLends = 4;
+
 // ---- [vision] a picture's block of rows (vision.hpp): its [IMG] rows the encoder's, its breaks and end the tokens' own.
 model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                     model::ImageGrid& grid) {
@@ -296,9 +299,14 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
             return {model::Status::Error, "mistral5: " + (err.empty() ? std::string("the session stream failed") : err)};
         tier->settle();
         if (tier->partial_lend()) {
-            if (!tier->lend(room))
-                return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
-                                                  " MiB)"};
+            // Other programs' share of the card moves by tens of MiB from one reading to the next: some spare, and again when they
+            // took it meanwhile.
+            for (int round = 0; round < kImageLends; ++round) {
+                if (!tier->lend(room + kImageSpare)) break;
+                tier->settle();
+                if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess || free_b >= tier->free_floor() + room) break;
+            }
+            if (tier->tier_failed()) return {model::Status::Error, "mistral5: could not move the expert copies for the image encoder"};
         } else if (tier->main_card_homes() > 0) {
             tier->shrink();
         } else {
@@ -306,7 +314,8 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
         }
         tier->settle();
         const auto status = core::gpu_mem_info(&free_b, &total_b);
-        if (status != cudaSuccess || free_b < tier->free_floor() + room) {
+        // half the floor is enough beside the encoder's buffers: they are gone before the next prompt
+        if (status != cudaSuccess || free_b < tier->free_floor() / 2 + room) {
             if (status != cudaSuccess) (void) cudaGetLastError();
             if (!prompt_->restore_tier(stream_, err)) return {model::Status::Error, "mistral5: " + err};
             if (status != cudaSuccess) return {model::Status::Error, "mistral5: cannot query free memory for the image encoder"};
