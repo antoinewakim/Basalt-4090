@@ -294,12 +294,12 @@ int mxfp4_section(int C) {
     return worst < kW4Tol && worst_n < kW4Tol && same && relu2_ok ? 0 : 1;
 }
 
-// The largest sums there are: every activation 448, every weight 6 or -6, and rows whose halves cancel. All of them are
-// exact, also where 32 inputs sum in FP16 (with the weights halved; unhalved they would pass its largest value).
+// The largest sums there are: every activation the largest code (448, or 127 as int8), every weight 6 or -6, and rows whose halves
+// cancel. All of them are exact.
 bool full_scale() {
     constexpr int R = 128, C = 256, rows = 49;   // a full tile and one row of the next
     std::vector<uint8_t> w((size_t) R * (C / 32) * sizeof(block_mxfp4)), a(mx::act_bytes(rows, C), 127);   // scales 2^0
-    std::fill_n(a.begin(), rows * C, (uint8_t) 0x7E);
+    std::fill_n(a.begin(), rows * C, (uint8_t) (BASALT_CUDA_CC >= 100 ? 0x7E : 0x7F));
     auto* b = reinterpret_cast<block_mxfp4*>(w.data());
     for (int i = 0; i < R * (C / 32); ++i) {
         const int kind = i / (C / 32) % 3;   // the row's: +, -, half of each
@@ -326,7 +326,7 @@ bool full_scale() {
     int bad = 0;
     for (int i = 0; i < rows * R; ++i) {
         const int kind = i % R % 3;
-        bad += y[i] != (kind == 0 ? 1.0f : kind == 1 ? -1.0f : 0.0f) * 448.0f * 6.0f * C;
+        bad += y[i] != (kind == 0 ? 1.0f : kind == 1 ? -1.0f : 0.0f) * kCodeMax * 6.0f * C;
     }
     std::printf("moe_mxfp8 MXFP4 largest codes: %d of %d sums differ from the exact ones\n", bad, rows * R);
     return bad == 0;
@@ -823,7 +823,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 #else
-    std::printf("moe_mxfp8 parity (sm_89 FP22): max_h_mag=%.3e, max_down_mag=%.3e, non_finite=%d\n",
+    std::printf("moe_mxfp8 parity (int8 products): max_h_mag=%.3e, max_down_mag=%.3e, non_finite=%d\n",
                 max_h_mag, max_d_mag, non_finite);
     if (non_finite > 0 || !std::isfinite(max_h_mag) || !std::isfinite(max_d_mag) || max_h_mag > 2e-3 || max_d_mag > 2e-3) {
         std::printf("FAIL parity!\n");

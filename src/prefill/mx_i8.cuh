@@ -24,14 +24,21 @@ constexpr float kE4m3Step = 0.283447265625f;  // an FP16 number: 448 of it is 12
 constexpr float kE4m3Unit = 1.0f / kE4m3Step; // what a code of an MXFP8 weight stands for
 constexpr float kE2m1Unit = 0.5f;             // ... of an MXFP4 weight
 
+/// prmt itself: a selector's bit 3 fills the byte with the picked byte's sign (__byte_perm clears that bit).
+__device__ __forceinline__ uint32_t prmt(uint32_t a, uint32_t b, uint32_t sel) {
+    uint32_t r;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(sel));
+    return r;
+}
+
 /// Eight E2M1 codes (a byte: code j low, code j + 4 high) doubled, as int8: codes 0 to 3 in `lo`, 4 to 7 in `hi`.
 __device__ __forceinline__ void e2m1x8(uint32_t x, uint32_t& lo, uint32_t& hi) {
     const auto four = [](uint32_t t, uint32_t sign) {   // t: a code's three magnitude bits a nibble in bytes 0 and 2; sign: a code's in bit 7 of its byte
-        const uint32_t sel = __byte_perm(t, 0u, 0x4420) & 0x7777u, neg = __byte_perm(sign, 0u, 0xBA98);   // (a selector's bit 3: the byte's sign, all over)
-        return (__byte_perm(0x03020100u, 0x0C080604u, sel) & ~neg) | (__byte_perm(0xFDFEFF00u, 0xF4F8FAFCu, sel) & neg);
+        const uint32_t sel = prmt(t, 0u, 0x4420) & 0x7777u, neg = prmt(sign, 0u, 0xBA98);
+        return (prmt(0x03020100u, 0x0C080604u, sel) & ~neg) | (prmt(0xFDFEFF00u, 0xF4F8FAFCu, sel) & neg);
     };
     const uint32_t up = x >> 4, down = x << 4;
-    lo = four((x & 0x0F0F0F0Fu) | ((x >> 4) & 0xF0F0F0F0u), down);
+    lo = four((x & 0x0F0F0F0Fu) | (up & 0xF0F0F0F0u), down);
     hi = four((up & 0x0F0F0F0Fu) | ((x >> 8) & 0xF0F0F0F0u), x);
 }
 
