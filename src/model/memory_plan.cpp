@@ -88,6 +88,9 @@ TierFit plan_tier(const TierAsk& a) {
     const uint64_t usable = platform::ram_usable(avail_hm, a.ram_reserve, true);
     uint64_t tier_extra = 0;
     const auto ram_slots = [&] {
+        if (a.copies_slack > 0 && tier_extra == 0 && a.peer_slots == 0 &&
+            core::ram_tier_room(usable + std::min(a.copies_slack, plan_extra), plan_extra, true) >= (uint64_t) a.n_expert * f.one_each_ram)
+            return a.n_expert;
         const uint64_t places = core::ram_tier_room(usable, plan_extra + tier_extra, true) / f.one_each_ram;
         return (int) std::min<uint64_t>(places > 0 ? places - 1 : 0, (uint64_t) a.n_expert);
     };

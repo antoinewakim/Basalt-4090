@@ -89,6 +89,9 @@ bool host_pin_budget(uint64_t& limit, std::string& why);
 /// DXGI non-local pin budget for host VMM allocations (`cuMemCreate(HOST)`), capped at WDDM's
 /// 50% physical-RAM shared-memory commit ceiling.  `all_devices` queries the shared multi-adapter allowance.
 bool host_vmm_pin_budget(uint64_t& limit, std::string& why, bool all_devices = false);
+/// Under the Windows driver model (platform::kBoundHostRegistration): the most of the machine's RAM the engine maps for its cards,
+/// in percent (50 to 80, 50 unless set). The operating system's own budget still bounds it, and what is refused stays pageable.
+void set_wddm_pin_percent(int percent);
 /// Extra peer headroom for shared host VMM when each peer byte replaces one byte of a RAM tier of `bytes`.
 /// The peer takes whole multiples of `unit`. Zero when the reserve suffices or the budget is unknown.
 uint64_t host_vmm_peer_reserve(int device, uint64_t reserve, uint64_t bytes, uint64_t unit);

@@ -486,6 +486,14 @@ bool ExpertTier::land_ram(std::string& err) {
         if (first)
             basalt::log::warn(s_.area.c_str(), "RAM expert tier: %d of %d layers partly or fully pageable, first lock: %s",
                               unpinned, n_layers_, first->lock_note.c_str());
+        if (unpinned > 0 && s_.relay_slots > 0 && homes_.main == 0 && homes_.file == 0 && peers_.empty()) {
+            uint64_t most = 0;
+            for (int l = 0; l < n_layers_; ++l)
+                for (int e = 0; e < n_expert_; ++e) most = std::max(most, blob_bytes_at(l, e));
+            if (relay_.open(s_.relay_slots, most))
+                basalt::log::info(s_.area.c_str(), "RAM expert tier: the pageable layers' experts reach the card through %d pinned slots (%.0f MiB)",
+                                  s_.relay_slots, (double) relay_.bytes(s_.relay_slots) / 1048576.0);
+        }
         // Pinned past what the driver backs, the runtime stops answering on every card, and returning the pages does not
         // bring it back: the start ends here rather than at the first request.
         std::vector<int> cards{-1};   // the main card is the current one

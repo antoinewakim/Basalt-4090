@@ -19,6 +19,7 @@
 #include "basalt/core/ram_load.hpp"
 #include "basalt/program/expert_spill.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/core/pinned_relay.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/route_lossy.hpp"
@@ -136,6 +137,12 @@ struct ExpertTierSpec {
     /// from RAM. False: only the experts no card homes are in RAM, and the copy slots past them stay empty. Needs
     /// per-expert layers; such a tier opens no extra slots beside the prompt workspaces (they could not be filled).
     bool lead_copies = false;
+    /// A copies-only tier alone on its card: how much less than the plan's reserve it may leave free where that is what keeps
+    /// every expert in RAM. The homes it would take instead give up the prompts' room on the card and the CPU's sparse products.
+    uint64_t copies_slack = 0;
+    /// Pinned slots (PinnedRelay) the promotions of layers in ordinary RAM go through, for a copies-only tier alone on its card;
+    /// 0: those layers keep the copies the start gave them.
+    int relay_slots = 0;
     /// Bytes of each segment the base arena of copies is mapped in, so a prompt or the caches can borrow part of it
     /// (ExpertTier::lend) and the rest keep their experts; 0: one allocation, which only lend_all gives up.
     uint64_t lend_segment = 0;
@@ -347,6 +354,8 @@ public:
     /// a model whose windows read the places from tables of their own, which keep the experts where they were until
     /// the copies land, issues them behind the layer's experts in the next window and lands them (settle) after it.
     void issue_after(int layer, cudaEvent_t ev);
+    /// The relayed promotions issue_after left behind, once the relay has their bytes: behind `ev`, a window's last layer done.
+    void issue_relayed(cudaEvent_t ev);
     static constexpr int kAllPieces = 1 << 20;
     /// Starts the bus copy of the pinned misses of `lk` beyond the CPU's half (core::policy::bus_count) into the VRAM tier; those
     /// experts get a device blob in `lk`, marked `fetched`, so the GPU computes them while the CPU does the rest. With a
@@ -491,6 +500,7 @@ private:
     struct Pending {
         int layer, expert, slot, event;
         int out = -1, place = -1;
+        int relay = -1;   ///< the relay's slot its bytes come from, given back once they have landed
     };
     /// A promotion whose copies wait for an idle bus: the home's bytes out to `home_to` (on the out stream), then `src`
     /// into `dst` once they are out.
@@ -512,8 +522,9 @@ private:
         int card = 0;           ///< the second card the slot is on
     };
     /// Issues what is left of `layer`'s queued copies (>= 0), then up to `pieces` pieces of the others, oldest first:
-    /// the main card's and the second card's.
-    void issue(int layer, int pieces);
+    /// the main card's and the second card's. `after`: the copy stream waits behind the layer's window (issue_after), so the
+    /// relayed copies whose bytes are in go too, whatever their layer, and nothing here waits for the ones on their way.
+    void issue(int layer, int pieces, bool after = false);
     void issue_peer(int layer, int pieces);
     /// The copies queued for `layer` (or every layer) land: the experts take their places.
     void land(int layer);
@@ -583,7 +594,7 @@ private:
     /// that slot may be a home's, when the layer has a free RAM place for it. `whole`: one copy, for a layer that waits
     /// on it; else pieces, which let a waited copy pass. With `later` the pieces wait in the queue for pump.
     int32_t claim(int layer, int e, const uint8_t* src, cudaStream_t stream, bool homes_too = false, bool whole = false,
-                  bool later = false);
+                  bool later = false, int relay = -1);
     /// The free slot of the layer's main card share that gives way first (the least recently used; with victim_half_life the
     /// least looked up, skipping experts this very lookup uses), or -1; `best` gets its last use (the current tick when
     /// every slot is in use by this lookup). When `need_bytes > 0`, only slots with capacity >= `need_bytes` qualify.
@@ -682,6 +693,7 @@ private:
     std::vector<cudaEvent_t> events_;       ///< [event] behind a copy's last piece in
     std::vector<cudaEvent_t> out_events_;   ///< [event] behind the last piece out of the home a promotion replaces
     std::vector<int> free_events_;
+    core::PinnedRelay relay_;               ///< open where layers of a copies-only tier are in ordinary RAM (relay_slots)
     int claims_ = 0;                        ///< copies claimed since the last begin_token (at most claim_cap_)
     int claim_cap_ = 0;                     ///< what this window may claim
     std::atomic<int> window_tokens_{1};     ///< the rows of the window being fetched (begin_token), at least one

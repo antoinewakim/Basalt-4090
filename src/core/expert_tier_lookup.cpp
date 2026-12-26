@@ -34,6 +34,7 @@ void ExpertTier::apply(const Pending& p) {
     res_[in] = p.slot;
     busy_[(size_t) p.slot] = 0;
     free_events_.push_back(p.event);
+    if (p.relay >= 0) relay_.give(p.relay);
     if (p.out >= 0) {   // the home that left has its RAM place, and the one that came gives its own up
         ram_idx_[(size_t) p.layer * n_expert_ + p.out] = p.place;
         spare_[(size_t) p.layer] = ram_idx_[in];
@@ -621,7 +622,7 @@ bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
     return true;
 }
 
-int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t stream, bool homes_too, bool whole, bool later) {
+int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t stream, bool homes_too, bool whole, bool later, int relay) {
     if (claims_ >= claim_cap_ || free_events_.empty()) {
         ++dropped_;
         return -1;
@@ -655,7 +656,7 @@ int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t str
     ++promoted_;
     ++claims_;
     if (later) {
-        Queued q{{layer, e, slot, ev, home ? o : -1, place}, dst, src,
+        Queued q{{layer, e, slot, ev, home ? o : -1, place, relay}, dst, src,
                  home ? ram_[(size_t) layer] + (size_t) place * slot_stride : nullptr, bytes, home_bytes};
         queue_.push_back(q);
         return slot;
@@ -693,7 +694,7 @@ void ExpertTier::issue_peer(int layer, int pieces) {
         for (PeerMove& m = peer_moves_[i]; m.in_off < m.in_bytes && pieces > 0; --pieces) piece(m);
 }
 
-void ExpertTier::issue(int layer, int pieces) {
+void ExpertTier::issue(int layer, int pieces, bool after) {
     if (gap_marked_) {
         cudaStreamWaitEvent(copy_stream_, gap_ev_, 0);
         cudaStreamWaitEvent(out_stream_, gap_ev_, 0);
@@ -723,8 +724,13 @@ void ExpertTier::issue(int layer, int pieces) {
     // One copy per run of a promotion's pieces, so the bytes reach the slot in the same order and the same total, in one
     // transfer: a whole 12.58 MB expert goes over the bus faster than thirteen 1 MB pieces, and each piece was a call
     // and a 4-byte memset of its own. `budget` is the pieces this call may issue (the window's gap or all of them).
-    const auto drain = [&](Queued& q, int budget) {
+    const bool all = pieces == kAllPieces;
+    const auto drain = [&](Queued& q, int budget, bool wait) {
         if (q.off >= q.bytes || budget <= 0) return 0;
+        if (q.p.relay >= 0 && !relay_.ready(q.p.relay)) {   // its bytes are still on their way into the relay
+            if (!wait) return 0;
+            relay_.wait(q.p.relay);
+        }
         if (q.home_to && q.off == 0) {
             out(q);
             cudaStreamWaitEvent(copy_stream_, out_events_[(size_t) q.p.event], 0);
@@ -743,7 +749,10 @@ void ExpertTier::issue(int layer, int pieces) {
     };
     // the layer's own copies whole: its lookup is next
     for (Queued& q : queue_)
-        if (q.p.layer == layer) drain(q, std::numeric_limits<int>::max());
+        if (q.p.layer == layer) drain(q, std::numeric_limits<int>::max(), /*wait=*/!after);
+    if (after)   // a relayed copy whose own layer's turn came before its bytes: the event the stream waits for is a later one
+        for (Queued& q : queue_)
+            if (q.p.relay >= 0) drain(q, std::numeric_limits<int>::max(), /*wait=*/false);
     for (size_t i = 0; i < queue_.size() && pieces > 0; ++i) {
         if (queue_[i].off < queue_[i].bytes)   // the next home goes out while this promotion comes in
             for (size_t j = i + 1; j < queue_.size(); ++j)
@@ -751,7 +760,7 @@ void ExpertTier::issue(int layer, int pieces) {
                     out(queue_[j]);
                     break;
                 }
-        pieces -= drain(queue_[i], pieces);
+        pieces -= drain(queue_[i], pieces, /*wait=*/all);
     }
     queue_.erase(std::remove_if(queue_.begin(), queue_.end(), [](const Queued& q) { return q.off >= q.bytes; }), queue_.end());
     (void) cudaStreamQuery(out_stream_);   // submit the promotions' copies now, not at the next query
@@ -760,7 +769,7 @@ void ExpertTier::issue(int layer, int pieces) {
 
 void ExpertTier::issue_after(int layer, cudaEvent_t ev) {
     bool main = false, far = false;
-    for (const Queued& q : queue_) main = main || q.p.layer == layer;
+    for (const Queued& q : queue_) main = main || (q.p.relay >= 0 ? relay_.ready(q.p.relay) : q.p.layer == layer);
     for (const PeerMove& m : peer_moves_) far = far || (m.layer == layer && m.in_off < m.in_bytes);
     if (!main && !far) return;
     if (far) {
@@ -778,7 +787,17 @@ void ExpertTier::issue_after(int layer, cudaEvent_t ev) {
     gap_marked_ = false;
     if (far) issue_peer(layer, 0);
     if (!main) return;
-    issue(layer, 0);
+    issue(layer, 0, /*after=*/true);
+}
+
+void ExpertTier::issue_relayed(cudaEvent_t ev) {
+    bool any = false;
+    for (const Queued& q : queue_) any = any || q.p.relay >= 0;
+    if (!any) return;
+    for (const Queued& q : queue_)
+        if (q.p.relay >= 0) relay_.wait(q.p.relay);
+    cudaStreamWaitEvent(copy_stream_, ev, 0);
+    issue(-1, 0, /*after=*/true);
 }
 
 void ExpertTier::pump(int layer, int pieces) {
@@ -957,7 +976,7 @@ void ExpertTier::release_fetch(cudaStream_t main) {
 void ExpertTier::promote(int layer, const Lookup& lk) {
     if (s_.diag_tier_frozen) return;
     for (int i = 0; i < lk.k; ++i) {
-        if (lk.dev[i] || lk.fetched[i] || lk.dropped[i] || !pinned(layer, lk.experts[i]) || !cuda_pinned(layer)) continue;   // pinned sources only
+        if (lk.dev[i] || lk.fetched[i] || lk.dropped[i] || !pinned(layer, lk.experts[i]) || !(cuda_pinned(layer) || relay_.on())) continue;   // pinned sources, or through the relay
         // with the RAM tier caching the file, the experts the CPU keeps computing; else a repeat miss
         if (reads_.is_open() && s_.admit_uses == 0 ? !core::policy::count_use(uses_[(size_t) layer * n_expert_ + lk.experts[i]]) : !lk.again[i]) continue;
         if (s_.admit_margin > 0 && !looks_.empty()) {   // only an expert looked up enough more than its victim
@@ -972,6 +991,15 @@ void ExpertTier::promote(int layer, const Lookup& lk) {
                 const int lv = vo >= 0 ? looks_[(size_t) layer * n_expert_ + vo] : 0;
                 if ((int) looks_[(size_t) layer * n_expert_ + lk.experts[i]] < lv + s_.admit_margin) continue;
             }
+        }
+        if (!cuda_pinned(layer)) {
+            const int r = relay_.take();
+            if (r < 0) continue;
+            if (claim(layer, lk.experts[i], relay_.at(r), copy_stream_, /*homes_too=*/false, /*whole=*/false, /*later=*/true, r) >= 0)
+                relay_.fill(r, lk.host[i], blob_bytes_at(layer, lk.experts[i]));
+            else
+                relay_.give(r);
+            continue;
         }
         if (!move_to_peer(layer, lk.experts[i], lk.host[i]))
             claim(layer, lk.experts[i], lk.host[i], copy_stream_, /*homes_too=*/true, /*whole=*/false, /*later=*/true);

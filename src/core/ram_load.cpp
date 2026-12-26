@@ -1,5 +1,7 @@
 // src/core/ram_load.cpp - the RAM tier's memory: allocation, pinning and registration.
 #include "basalt/core/ram_load.hpp"
+
+#include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/vmm.hpp"
@@ -111,6 +113,12 @@ bool query_host_pin_budget(uint64_t& limit, std::string& why, bool current_only)
 
 }  // namespace
 
+// The share of the machine's RAM the engine may map for its cards under the Windows driver model (--exp pin_pct=N tries another).
+static std::atomic<int> g_wddm_pin_percent{50};
+void set_wddm_pin_percent(int percent) { g_wddm_pin_percent.store(std::clamp(percent, 50, 80), std::memory_order_relaxed); }
+static int wddm_pin_percent() { return std::clamp((int) exp_flag("pin_pct", g_wddm_pin_percent.load(std::memory_order_relaxed)), 50, 80); }
+static uint64_t wddm_pin_ceiling() { return platform::total_physical_memory() / 100 * (uint64_t) wddm_pin_percent(); }
+
 bool host_pin_budget(uint64_t& limit, std::string& why) {
     return query_host_pin_budget(limit, why, /*current_only=*/false);
 }
@@ -119,13 +127,13 @@ bool host_vmm_pin_budget(uint64_t& limit, std::string& why, bool all_devices) {
     const bool known = query_host_pin_budget(limit, why, /*current_only=*/!all_devices);
     if constexpr (platform::kBoundHostRegistration) {
         // Our WDDM safety ceiling also applies when DXGI reports a larger non-local budget.
-        const uint64_t half_ram = platform::total_physical_memory() / 2;
-        if (half_ram > 0 && (!known || half_ram < limit)) {
-            limit = half_ram;
+        const uint64_t cap = wddm_pin_ceiling();
+        if (cap > 0 && (!known || cap < limit)) {
+            limit = cap;
             if (!why.empty()) why += ", ";
-            why += "50% physical RAM safety cap";
+            why += std::to_string(wddm_pin_percent()) + "% physical RAM safety cap";
         }
-        return known || half_ram > 0;
+        return known || cap > 0;
     }
     return known;
 }
@@ -375,9 +383,9 @@ HostVmmTrack g_host_vmm_shared{};
 
 // The per-device budgets cannot see the other cards' private mappings. Caller holds g_host_vmm_mu.
 uint64_t aggregate_vmm_room(bool shared) {
-    const uint64_t half = platform::total_physical_memory() / 2;
-    if (!half) return ~uint64_t(0);
-    const uint64_t cap = host_vmm_cap(half, shared);
+    const uint64_t most = wddm_pin_ceiling();
+    if (!most) return ~uint64_t(0);
+    const uint64_t cap = host_vmm_cap(most, shared);
     uint64_t pinned = g_host_vmm_shared.pinned;
     for (const auto& track : g_host_vmm_dev) pinned += track.pinned;
     return cap > pinned ? cap - pinned : 0;

@@ -580,6 +580,7 @@ void TierExperts::issue_copies() {
         [&](std::string& err) { return p.learn(err, /*wait_merge=*/true); },
         [&](int l, int group) { p.tier->issue_after(l, p.done_ev[(size_t) group]); },
         [&](const std::string& err) { p.fail(err); });
+    p.tier->issue_relayed(p.done_ev[(size_t) ((p.learn_layers - 1) / p.layers_per_event)]);
 }
 
 void TierExperts::end_window(int rows, cudaStream_t stream) {

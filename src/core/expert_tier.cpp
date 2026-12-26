@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -54,6 +55,7 @@ ExpertTier::~ExpertTier() {
     if (copy_stream_) cudaStreamSynchronize(copy_stream_);
     if (out_stream_) cudaStreamSynchronize(out_stream_);
     if (fetch_stream_) cudaStreamSynchronize(fetch_stream_);
+    relay_.close();   // its thread reads the RAM tier freed below
     for (cudaEvent_t e : events_) cudaEventDestroy(e);
     for (cudaEvent_t e : out_events_) cudaEventDestroy(e);
     if (fetch_ev_) cudaEventDestroy(fetch_ev_);
@@ -332,6 +334,14 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
         return slots;
     };
     int ram_slots = ram_in();
+    // Copies alone need neither a layer's spare place nor all the room kept for later buffers (ExpertTierSpec::copies_slack)
+    const bool snug = s_.copies_slack > 0 && ram_slots < n_expert_ && !ram_given && !unified && !any_per_expert && peers_.empty() &&
+                      core::ram_tier_room(usable + std::min(s_.copies_slack, plan_extra), plan_extra, true) >= compact_ram_total;
+    if (snug) ram_slots = n_expert_;
+    else if (s_.copies_slack > 0 && ram_slots < n_expert_ && !ram_given && peers_.empty())
+        basalt::log::warn(s_.area.c_str(), "%.1f GiB of RAM is free: with about %.0f GiB free at the start (close other programs) "
+                          "every expert would fit in RAM and answers would come faster", (double) avail / 1073741824.0,
+                          std::ceil((double) (compact_ram_total + compact_ram_total / 36 + plan_extra + ram_reserve - std::min(s_.copies_slack, plan_extra)) / 1073741824.0));
     // what the machine can give the tier whatever else runs: its RAM (or the container's) less the engine's own buffers.
     // The home-versus-copies choice reads this alone, so the cache state at start never moves it.
     const uint64_t phys = platform::total_physical_memory();
@@ -695,6 +705,7 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
                     (double) resident_bytes / 1e9, pool_->workers());   // the server keeps the words after the name
         std::fflush(stdout);
     }
+    if (snug) ram_floor -= std::min(ram_floor, std::min(s_.copies_slack, plan_extra));
     basalt::log::info("basalt generate", "RAM floor %.1f GiB of %.1f GiB free", (double) ram_floor / 1073741824.0,
                       (double) avail / 1073741824.0);
     for (size_t c = 0; c < peers_.size(); ++c) {   // one card: the single second card's line; several: each with its block of layers
