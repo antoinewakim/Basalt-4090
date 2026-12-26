@@ -1,10 +1,11 @@
 // src/prefill/mx8_dense_ada.cuh - mx8_dense.hpp's dense MXFP8 products below compute capability 10.0, included by mx8_dense.cu: the
 // int8 products of mx_i8.cuh, whose steps moe_mxfp8::run takes too, in the same K order, so the bits are that product's.
 //
-// A block takes 192 tokens x 128 weight rows through two cp.async stages of 128 K and is one of an SM: a tile's bytes a product fall
-// with its sides, and at the int8 cores' rate the copies from the L2 cache set the pace. Twelve warps, each 64 tokens x 32 rows. The
-// blocks go in groups of kGroup token tiles, each group over all the rows before the next: a group's activations and, tile after
-// tile, a row tile's weights are read from the L2 cache, so the card's memory gives every matrix once a group.
+// A block takes 192 or 128 tokens x 128 weight rows through two cp.async stages of 128 K and is one of an SM: a tile's bytes a product
+// fall with its sides, so the wide one is the faster, but few of them leave SMs idle in the last round; launch() takes the size whose
+// rounds end first. Eight warps, each half the tokens x 32 rows. The blocks go in groups of kGroupTok tokens, each group over all the
+// rows before the next: a group's activations and, tile after tile, a row tile's weights are read from the L2 cache, so the card's
+// memory gives every matrix once a group.
 #pragma once
 
 #include "mx_i8.cuh"
@@ -12,12 +13,10 @@
 namespace basalt::prefill::mxfp8 {
 namespace ada {
 
-constexpr int kBt = 192, kBr = 128, kBk = 128, kStages = 2, kGroup = 6;
-constexpr int kTm = 3, kTn = 4, kMt = 64 / 16, kNr = 32 / 8, kNt = kTm * kTn * 32;
+constexpr int kBr = 128, kBk = 128, kStages = 2, kGroupTok = 1152;
+constexpr int kTm = 2, kTn = 4, kNr = 32 / 8, kNt = kTm * kTn * 32;
 constexpr int kBlk = 132, kRow = 144;   // a weight block, and its place in a stage from the 16-byte boundary at or before it
-constexpr int kAct = kBt * kBk, kScl = kBt * 4, kStage = kAct + kScl + kBr * kRow;
-constexpr int kSmem = kStages * kStage;
-static_assert(kSmem <= 99 * 1024, "one block an SM");
+__host__ __device__ constexpr int stage_bytes(int tokens) { return tokens * kBk + tokens * 4 + kBr * kRow; }
 
 enum class Out { F32, BF16, Relu2 };
 
@@ -53,8 +52,11 @@ __device__ __forceinline__ uint16_t to_bf16(float f) {
     return (uint16_t) ((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
 }
 
-template <Out O>
+template <Out O, int kBt>
 __global__ void __launch_bounds__(kNt, 1) dense_kernel(const __grid_constant__ Args p) {
+    constexpr int kWt = kBt / kTm, kMt = kWt / 16, kGroup = kGroupTok / kBt;   // kWt: a warp's tokens
+    constexpr int kAct = kBt * kBk, kScl = kBt * 4, kStage = stage_bytes(kBt);
+    static_assert(kWt % 32 == 0 && kGroupTok % kBt == 0 && kStages * kStage <= 99 * 1024);
     extern __shared__ __align__(1024) uint8_t sm[];
     const int b = (int) blockIdx.x, grp = b / (kGroup * p.row_tiles), in = b - grp * kGroup * p.row_tiles;
     const int wide = min(kGroup, p.tok_tiles - grp * kGroup), tt = grp * kGroup + in % wide, rt = in / wide;
@@ -85,8 +87,8 @@ __global__ void __launch_bounds__(kNt, 1) dense_kernel(const __grid_constant__ A
     };
 
     float acc[kMt][kNr][4] = {};
-    const bool works = wm * 64 < live;
-    const int a_row = wm * 64 + (lane & 15), a_col = (lane >> 4) * 16;
+    const bool works = wm * kWt < live;
+    const int a_row = wm * kWt + (lane & 15), a_col = (lane >> 4) * 16;
     load(0);
     for (int k = 0; k < nk; ++k) {
         asm volatile("cp.async.wait_group 0;" ::: "memory");
@@ -98,7 +100,7 @@ __global__ void __launch_bounds__(kNt, 1) dense_kernel(const __grid_constant__ A
         const uint32_t* const asc = reinterpret_cast<const uint32_t*>(as + kAct);
         uint32_t sa[kMt][2], sb[kNr][2];
 #pragma unroll
-        for (int mt = 0; mt < kMt; ++mt) sa[mt][0] = asc[wm * 64 + mt * 16 + g], sa[mt][1] = asc[wm * 64 + mt * 16 + g + 8];
+        for (int mt = 0; mt < kMt; ++mt) sa[mt][0] = asc[wm * kWt + mt * 16 + g], sa[mt][1] = asc[wm * kWt + mt * 16 + g + 8];
 #pragma unroll
         for (int r = 0; r < kNr; ++r)
 #pragma unroll
@@ -131,7 +133,7 @@ __global__ void __launch_bounds__(kNt, 1) dense_kernel(const __grid_constant__ A
     for (int mt = 0; mt < kMt; ++mt)
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
-            const int row = wm * 64 + mt * 16 + g + 8 * h, col0 = row0 + wn * 32 + 2 * t;
+            const int row = wm * kWt + mt * 16 + g + 8 * h, col0 = row0 + wn * 32 + 2 * t;
             const int64_t tok = (int64_t) tok0 + row;
             if constexpr (O == Out::Relu2) {   // moe_mxfp8's epilogue: a warp's 32 rows are a block of the planes
                 float v[8], amax = 0.0f;
@@ -163,21 +165,30 @@ __global__ void __launch_bounds__(kNt, 1) dense_kernel(const __grid_constant__ A
         }
 }
 
+/// The rounds of blocks over the card's SMs, in the time of a 128-token tile's round (a 192-token one takes 1.39 of it, measured).
+inline float rounds(int64_t tokens, int row_tiles, int bt, int sms) {
+    const int64_t blocks = (tokens + bt - 1) / bt * row_tiles;
+    return (float) ((blocks + sms - 1) / sms) * (bt == 128 ? 1.0f : 1.39f);
+}
+
 template <Out O>
 void launch(const DenseOut* outs, int n, int64_t cols, const void* act, int64_t tokens, float cap, uint8_t* relu2_scales, void* stream) {
-    static std::atomic<bool> raised[64];
+    static std::atomic<int> sms[64];   // a card's SMs, once its kernels may take their shared memory
     int dev = 0;
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "prefill mxfp8 dense: device %d out of range", dev);
         std::exit(1);
     }
-    if (!raised[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(dense_kernel<O>, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmem) != cudaSuccess) {
+    if (sms[dev].load(std::memory_order_acquire) == 0) {
+        int n_sm = 0;
+        if (cudaDeviceGetAttribute(&n_sm, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess || n_sm < 1 ||
+            cudaFuncSetAttribute(dense_kernel<O, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, kStages * stage_bytes(128)) != cudaSuccess ||
+            cudaFuncSetAttribute(dense_kernel<O, 192>, cudaFuncAttributeMaxDynamicSharedMemorySize, kStages * stage_bytes(192)) != cudaSuccess) {
             basalt::log::error("basalt", "prefill mxfp8 dense: shared-memory opt-in failed");
             std::exit(1);
         }
-        raised[dev].store(true, std::memory_order_release);
+        sms[dev].store(n_sm, std::memory_order_release);
     }
     Args p{};
     p.act = static_cast<const uint8_t*>(act);
@@ -190,12 +201,17 @@ void launch(const DenseOut* outs, int n, int64_t cols, const void* act, int64_t 
     p.nseg = n;
     p.tokens = (int) tokens;
     p.cols = (int) cols;
-    p.tok_tiles = (int) ((tokens + kBt - 1) / kBt);
     p.row_tiles = tiles;
     p.out_rows = (int) outs[0].rows;
     p.relu2_scales = relu2_scales;
     p.cap = cap;
-    dense_kernel<O><<<(unsigned) (p.tok_tiles * tiles), kNt, kSmem, (cudaStream_t) stream>>>(p);
+    const int n_sm = sms[dev].load(std::memory_order_relaxed);
+    const auto go = [&]<int Bt>() {
+        p.tok_tiles = (int) ((tokens + Bt - 1) / Bt);
+        dense_kernel<O, Bt><<<(unsigned) (p.tok_tiles * tiles), kNt, kStages * stage_bytes(Bt), (cudaStream_t) stream>>>(p);
+    };
+    if (rounds(tokens, tiles, 192, n_sm) < rounds(tokens, tiles, 128, n_sm)) go.template operator()<192>();
+    else go.template operator()<128>();
     ck(O == Out::Relu2 ? "gemm_relu2_mxfp8" : "gemm");
 }
 
