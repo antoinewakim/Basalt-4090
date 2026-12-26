@@ -123,6 +123,9 @@ Speed work must not change answers. The models scored the same texts, word by wo
 - **Mistral 5 Nano:** what it predicts after a prompt is as close to reading that prompt word by word as in Basalt-Ada (KLD 0.090 against
   0.100; two such word by word readings differ by 0.095). Twelve facts hidden in texts of 5K to 91K tokens were all found.
 
+The figures for the first two compare release 4090.3 with what came before it. This version answers like 4090.3: on ten documents Flash-Next
+differs from it by a KLD of 0.012, as much as 4090.3 from itself (0.011), and Muse Glimmer's predictions are the same to the last digit.
+
 No weights were made smaller for speed. The method and the limits of these figures: [docs/rtx-4090.md](docs/rtx-4090.md#quality).
 
 ## What you need
