@@ -303,6 +303,16 @@ private:
     uint8_t* acts_ = nullptr;                     // [ro_rows_][kNativeActBytes] the rows' CPU activations
     int ro_rows_ = 0;                             // the longest read these buffers take
     std::vector<int32_t> cnt_, job_of_, by_cost_;
+    // Ahead of a layer's routing, while the layer before it computes: the off-card experts the reads so far used most go into its
+    // half of the staging, as many as land in that time. The time is the card's own, from the layer's copies to the next choices.
+    void stage_ahead(int l, int rows, cudaStream_t st);
+    std::vector<float> heat_;                     // [moe layer * n_expert] the share of a read's rows, halved a read
+    std::vector<char> ahead_on_;                  // [moe layer] its copies are on copy_
+    std::vector<float> idle_;                     // [moe layer] the bus's idle milliseconds before it, over rows + kIdleRows
+    cudaEvent_t idle_ev_[2] = {};                 // its two ends
+    int idle_from_ = -1;                          // the layer whose copies the first one is behind
+    uint64_t ro_ahead_ = 0;
+    static constexpr float kIdleRows = 800, kIdlePart = 0.85f;
     std::vector<char> quant_;
     std::vector<basalt::kernels::cpu::ExpertJobMulti> jobs_;
     std::future<void> cpu_fut_;

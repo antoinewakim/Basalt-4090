@@ -50,6 +50,14 @@ bool PromptPath::routed_buffers(int rows) {
     quant_.assign(R, 0);
     jobs_.reserve((size_t) g.n_expert);
     cnt_.assign((size_t) g.n_expert, 0);
+    ahead_on_.assign((size_t) g.n_moe, 0);
+    idle_.resize((size_t) g.n_moe, 0.0f);
+    for (cudaEvent_t& e : idle_ev_)
+        if (!e && cudaEventCreate(&e) != cudaSuccess) {
+            (void) cudaGetLastError();
+            no_routed_ = true;
+            return false;
+        }
     ro_rows_ = (int) R;
     return true;
 }
@@ -71,13 +79,46 @@ void PromptPath::routed_end() {
     if (!routed_only_) return;
     cpu_wait();
     routed_only_ = false;
+    idle_from_ = -1;
     const double n = (double) std::max<uint64_t>(ro_layers_, 1);
     if (++ro_reads_ <= 5 || ro_reads_ % 100 == 0)
-        basalt::log::info("basalt mistral5", "routed read %llu: %.1f experts a layer copied in, %.1f computed by the CPU (%.1f pairs, %.2f ms)",
-                          (unsigned long long) ro_reads_, (double) ro_copies_ / n, (double) ro_cpu_experts_ / n, (double) ro_cpu_pairs_ / n,
+        basalt::log::info("basalt mistral5", "routed read %llu: %.1f experts a layer copied in, %.1f ahead of its choices, %.1f computed by the CPU (%.1f pairs, %.2f ms)",
+                          (unsigned long long) ro_reads_, (double) ro_copies_ / n, (double) ro_ahead_ / n, (double) ro_cpu_experts_ / n, (double) ro_cpu_pairs_ / n,
                           ro_cpu_ms_ / n);
     ro_cpu_ms_ = 0;
+    ro_ahead_ = 0;
     ro_copies_ = ro_layers_ = ro_cpu_experts_ = ro_cpu_pairs_ = 0;
+}
+
+void PromptPath::stage_ahead(int l, int rows, cudaStream_t st) {
+    const Geometry& g = m_.geo();
+    if (l >= g.n_moe || heat_.empty() || sliced_ || stage_rings_ < 2) return;
+    const float* heat = heat_.data() + (size_t) l * g.n_expert;
+    const std::vector<int32_t>& offk = off_k_[(size_t) l];
+    std::vector<Staged>& ram = ram_[(size_t) l];
+    by_cost_.clear();
+    for (int e = 0; e < g.n_expert; ++e)
+        if (const int k = offk[(size_t) e]; k >= 0 && heat[e] > 0 && !ram[(size_t) k].ready && ram[(size_t) k].batch) by_cost_.push_back(e);
+    const double ms = kIdlePart * idle_[(size_t) l] * ((float) rows + kIdleRows);
+    const size_t n = std::min(by_cost_.size(), (size_t) (ms / cost_.copy));
+    if (n == 0) return;
+    std::partial_sort(by_cost_.begin(), by_cost_.begin() + (ptrdiff_t) n, by_cost_.end(),
+                      [&](int32_t a, int32_t b) { return heat[a] != heat[b] ? heat[a] > heat[b] : a < b; });
+    const int ring = first_unit_[(size_t) l] % stage_rings_;   // free: the products that read it were done before this layer's choices came back
+    for (size_t i = 0; i < n; ++i) {
+        Staged& x = ram[(size_t) offk[(size_t) by_cost_[i]]];
+        batch_dst_.push_back(staging_ + ((size_t) ring * stage_n_ + x.k) * m_.stage_slot());
+        batch_src_.push_back(x.host);
+        batch_len_.push_back(x.bytes);
+        x.ready = true;
+    }
+    cudaEventRecord(done_[ring ^ 1], st);   // behind this layer's own copies
+    cudaStreamWaitEvent(copy_, done_[ring ^ 1], 0);
+    flush_copies(cudaMemcpyHostToDevice, copy_);
+    cudaEventRecord(copied_[ring], copy_);
+    (void) cudaStreamQuery(copy_);
+    ahead_on_[(size_t) l] = 1;
+    ro_ahead_ += n;
 }
 
 // The layer's choices back to the host, then only the experts off the card they name copied into their slots on the session
@@ -90,15 +131,36 @@ void PromptPath::routed_experts(int l, const float* lat, const int32_t* ids, int
     core::ExpertTier* tier = m_.tier();
     mx::quantize_tokens(lat, rows, LT, LT, route_act_, st);
     cpu_wait();
+    if (idle_from_ >= 0) cudaEventRecord(idle_ev_[1], st);
     if (cudaMemcpyAsync(ids_h_, ids, (size_t) n * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
         cudaMemcpyAsync(lat_h_, lat, (size_t) rows * LT * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess ||
         cudaStreamSynchronize(st) != cudaSuccess)
         throw std::runtime_error("cannot read the prompt's expert choices back");
+    if (idle_from_ >= 0 && idle_from_ == l - 1) {
+        float ms = 0;
+        if (cudaEventElapsedTime(&ms, idle_ev_[0], idle_ev_[1]) == cudaSuccess) {
+            float& i = idle_[(size_t) l];
+            const float now = ms / ((float) rows + kIdleRows);
+            i = i > 0 ? 0.5f * (i + now) : now;
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
+    idle_from_ = -1;
+    if (ahead_on_[(size_t) l]) {
+        ahead_on_[(size_t) l] = 0;
+        cudaStreamWaitEvent(st, copied_[first_unit_[(size_t) l] % stage_rings_], 0);
+    }
     const std::vector<int32_t>& offk = off_k_[(size_t) l];
     std::vector<Staged>& ram = ram_[(size_t) l];
     std::fill(cnt_.begin(), cnt_.end(), 0);
     for (int i = 0; i < n; ++i)
         if (const int e = ids_h_[i]; e >= 0 && e < NE) ++cnt_[(size_t) e];
+    if (heat_.empty()) heat_.assign((size_t) g.n_moe * NE, 0.0f);
+    for (int e = 0; e < NE; ++e) {
+        float& h = heat_[(size_t) l * NE + e];
+        h = 0.5f * h + (float) cnt_[(size_t) e] / (float) rows;
+    }
     // The CPU's experts: the ones that cost it least for what they cost the bus, until both would be done at the same time.
     by_cost_.clear();
     double bus = 0;
@@ -184,6 +246,10 @@ void PromptPath::routed_experts(int l, const float* lat, const int32_t* ids, int
             }
         }
         flush_copies(cudaMemcpyHostToDevice, st);
+        if (u + 1 == first_unit_[(size_t) l + 1]) {
+            if (cudaEventRecord(idle_ev_[0], st) == cudaSuccess) idle_from_ = l;
+            stage_ahead(l + 1, rows, st);
+        }
         expert_products(g, eb_, up, dn, route_act_, rows, card_ids, rows, (int64_t) rows * g.n_used, out, st, tier->sparse_down(),
                         tier->fmt(l).down_sectors, nullptr, unit.e0, unit.e1);
     }
