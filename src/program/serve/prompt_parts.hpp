@@ -138,11 +138,22 @@ int64_t media_prefix_boundary(const std::vector<ImageKey>& imgs, int64_t floor, 
 
 /// Where a text read of [at, end) also stops for a stride checkpoint: the deepest `most` multiples of `stride`,
 /// ascending. Multiples of the position, not of the read's start, so a prompt resumed at one stops where its fresh read
-/// does. None within half a stride of either end of the read or of the root at `root` (-1: none).
+/// does. None within half a stride of either end of the read or of the root at `root` (-1: none).  A read of more than
+/// kSpreadStrides strides spreads its stops: the multiples before its half, its last quarter, eighth and so on.
+constexpr int64_t kSpreadStrides = 8;
 inline std::vector<int64_t> stride_stops(int64_t at, int64_t end, int64_t root, int64_t stride, size_t most) {
     std::vector<int64_t> out;
     if (stride <= 0 || stride > end) return out;
     const int64_t half = stride / 2 + stride % 2;
+    if ((end - at) / stride > kSpreadStrides) {
+        for (size_t k = 1; k <= most; ++k) {
+            const int64_t p = (end - ((end - at) >> k)) / stride * stride;
+            if (p - at >= half && end - p >= half && (out.empty() || p > out.back()) &&
+                (root < 0 || std::max(p, root) - std::min(p, root) >= half))
+                out.push_back(p);
+        }
+        return out;
+    }
     for (int64_t p = (end - half) / stride * stride; p > 0 && p - at >= half && out.size() < most; p -= stride)
         if (root < 0 || std::max(p, root) - std::min(p, root) >= half) out.push_back(p);
     std::reverse(out.begin(), out.end());

@@ -693,7 +693,10 @@ int run_prompt_parts_test() {
               "a message shorter than a stride and a half is read whole");
         check(stride_stops(0, 104310, -1, 0, 4).empty() && stride_stops(200, 100, -1, kEvery, 4).empty() &&
                   stride_stops(0, 0, -1, kEvery, 4).empty(), "off, or nothing to read: none");
-        check(stride_stops(0, 1000, -1, 1, 2) == V({998, 999}), "a stride of one");
+        check(stride_stops(0, 8, -1, 1, 2) == V({6, 7}), "a stride of one");
+        check(stride_stops(0, 1000000, -1, 65536, 4) == V({458752, 720896, 851968, 917504}),
+              "a read of many strides spreads its stops: before its half, its last quarter, eighth and sixteenth");
+        check(stride_stops(800000, 1000000, -1, 65536, 4) == V({851968, 917504}), "resumed near its end: the multiples left, as in a short read");
         check(stride_stops(0, 1000, -1, INT64_MAX, 4).empty() && stride_stops(0, INT64_MAX, -1, INT64_MAX, 4).empty(),
               "the largest stride overflows nothing");
     }

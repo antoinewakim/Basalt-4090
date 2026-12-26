@@ -25,6 +25,7 @@ using basalt::program::conv_cache::eviction_victim;
 using basalt::program::conv_cache::pool_checkpoints;
 using basalt::program::conv_cache::pool_most;
 using basalt::program::conv_cache::pool_victim;
+using basalt::program::conv_cache::spread_victim;
 
 namespace {
 int g_fail = 0;
@@ -53,6 +54,22 @@ int run_conv_cache_test() {
         const std::vector<uint64_t> stamped = {1, 8, 3, 4, 5, 6, 7};
         check(eviction_victim(stamped.data(), stamped.size(), 6) == 2,
               "after a mount, the rotation takes the next least recently used leaf");
+    }
+    {   // a chat that grows by 2,000 tokens a turn to 600,000: what a chain of six holds, and what a change costs
+        std::vector<int64_t> at = {4000};
+        for (int64_t p = 6000; p <= 600000; p += 2000) {
+            at.push_back(p);
+            if (at.size() > 6) at.erase(at.begin() + (std::ptrdiff_t) spread_victim(at));
+        }
+        check(at.size() == 6 && at[0] == 4000 && at[4] == 598000 && at[5] == 600000, "a long chat keeps its root and two newest turn ends");
+        double extra = 0.0;   // the tokens a change at c reads again before it, on average
+        for (int64_t c = 4000; c < 600000; c += 1000) {
+            int64_t from = 0;
+            for (const int64_t p : at) if (p <= c) from = p;
+            extra += (double) (c - from) / 596.0;
+        }
+        check(at[1] > 60000 && at[1] < 400000 && extra < 100000.0, "and spreads the others: a change in its middle resumes near it");
+        check(spread_victim({1, 2, 3}) == 0 && spread_victim({0, 10, 20, 30}) == 1, "with three nothing leaves; the root and the two deepest stay");
     }
     {
         const std::vector<uint64_t> stamps = {1, 90, 91, 92};

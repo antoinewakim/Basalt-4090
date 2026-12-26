@@ -469,7 +469,16 @@ void Runtime::keep_check(ConvCheckpoint&& c) {
                     at.push_back(i);
                 }
             if ((int) at.size() <= o.prompt_cache) break;
-            victim = at[basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache)];
+            // a long chat's stay spread along it: a change in its middle resumes near the change. With one slot, whose own
+            // checkpoints the solo chain stands for, it keeps two more in the pool's room for those.
+            std::vector<int64_t> lens;
+            std::vector<size_t> by = at;
+            std::sort(by.begin(), by.end(), [&](size_t a, size_t b) { return checks[a].ids.size() < checks[b].ids.size(); });
+            for (const size_t i : by) lens.push_back((int64_t) checks[i].ids.size());
+            const bool spread = o.prompt_cache >= 4 && lens.back() - lens.front() >= basalt::program::conv_cache::kSpreadFrom;
+            if (spread && o.batch == 1 && (int) at.size() <= o.prompt_cache + 2 && at.size() < check_pool) break;
+            const size_t s = spread ? basalt::program::conv_cache::spread_victim(lens) : 0;
+            victim = s ? by[s] : at[basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache)];
         }
         if (ckd_inflight(checks[victim].state_a.data())) {
             ckd_finish();   // a failed save drops its own checkpoint: look again

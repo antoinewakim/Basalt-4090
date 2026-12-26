@@ -20,11 +20,17 @@
 //   * every other slot rotates by least recent use.  A checkpoint's stamp advances when it is created,
 //     when a new checkpoint lands on its length, and when a request mounts through it.
 //
+// Once a chain is long (kSpreadFrom tokens past its root), recency keeps the wrong ones: they all lie within the last few
+// turns, and a client that changes one message in the middle of a 600,000-token chat reads it again from its start. A long
+// chain therefore drops the checkpoint whose loss costs the least (spread_victim), which leaves them spread over the chat,
+// denser towards its end.
+//
 // With a budget below two slots there is no room to keep root and leaf apart, so the pin switches off and
 // the oldest checkpoint leaves - the previous behaviour, one slot = the newest point only.
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -40,6 +46,27 @@ inline size_t eviction_victim(const uint64_t* stamps, size_t n, int64_t cap) {
     size_t v = 1;                     // the root (0) is pinned; least recent use among the rest
     for (size_t i = 2; i < n; ++i)
         if (stamps[i] < stamps[v]) v = i;
+    return v;
+}
+
+/// Tokens between a chain's root and its deepest checkpoint from which spread_victim picks what leaves.
+constexpr int64_t kSpreadFrom = 32768;
+
+/// The index in `at` (a chain's checkpoint lengths, ascending, the root first) whose loss costs the least reading: a prompt that
+/// changes between checkpoint i and the next resumes at i - 1 without it, at[i] - at[i - 1] tokens more, and a change is the
+/// likelier the nearer it is to the end (its odds fall with the distance). The root and the two deepest stay; 0 for fewer than
+/// four checkpoints.
+inline size_t spread_victim(const std::vector<int64_t>& at) {
+    const size_t n = at.size();
+    if (n < 4) return 0;
+    constexpr double kNear = 1024.0;   // changes within this of the end are equally likely
+    size_t v = 0;
+    double least = 0.0;
+    for (size_t i = 1; i + 2 < n; ++i) {
+        const double end = (double) at[n - 1] + kNear;
+        const double cost = (double) (at[i] - at[i - 1]) * std::log((end - (double) at[i]) / (end - (double) at[i + 1]));
+        if (v == 0 || cost < least) v = i, least = cost;
+    }
     return v;
 }
 

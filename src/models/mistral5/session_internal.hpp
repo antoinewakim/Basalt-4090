@@ -230,6 +230,9 @@ public:
     bool prompt_fold_headless() const override { return true; }
     bool document_checkpoints() const override { return !m_.tp2() && m_.slots() == 1; }
     bool checkpoints_inside() const override { return !m_.tp2(); }
+    /// A cut costs a part of a pass (a second at most), so far apart: a chat of hundreds of thousands of tokens that changes in
+    /// its middle, read once from its start (after a restart), is not read whole again.
+    int64_t prompt_checkpoint_rows() const override { return m_.tp2() ? 0 : 131072; }
     bool copy_drafts() const override { return true; }
     std::pair<int, int> routed_experts() const override { return {g_.n_expert, g_.n_used}; }
     // the rounds shaped by what they measured: a draft row runs where the round's cost model says it pays (the drafter's
