@@ -7,6 +7,7 @@
 #include "sdsa_attend.cuh"
 #include "sdsa_attend_tc.cuh"
 #include "sdsa_sampled.cuh"
+#include "sdsa_select.cuh"
 #include "sdsa_topk.cuh"
 
 #include <cuda_fp8.h>
@@ -863,7 +864,9 @@ size_t idx_topk_scratch_bytes(int rows, int top_k, int64_t max_keys) {
     const int64_t blocks = std::min<int64_t>(sms, (int64_t) rows * by_keys);
     // the candidates, then (when the merge takes two levels) the lists of at most a quarter as many groups of chunks
     const int64_t group_lists = (blocks + 3) / 4;
-    return (size_t) (blocks + group_lists) * (top_k * sizeof(uint64_t) + sizeof(int)) + 512;
+    const size_t merged = (size_t) (blocks + group_lists) * (top_k * sizeof(uint64_t) + sizeof(int)) + 512;
+    const int few = std::min(rows, kSelRows);   // a window's rows: the sampled selection (sdsa_select.cuh)
+    return std::max(merged, sel_scratch(nullptr, few, (int) std::min<int64_t>(sms / few, by_keys)).bytes);
 }
 
 // Whether the current device lets the two sweep select have its shared memory, in its kernel and in the chunk kernel that uses
@@ -907,6 +910,13 @@ void idx_topk(const float* scores, int64_t ld, const int32_t* pos, int rows, int
         } else {
             bk::launch_pdl(idx_topk_kernel, dim3(rows), dim3(kTopThreads), 0, st, scores, ld, pos, top_k, sel);
         }
+    } else if (rows <= kSelRows && max_keys >= kSelMinKeys && 2 * top_k <= kSelList) {
+        const SelScratch z = sel_scratch(scratch, rows, chunks);
+        bk::launch_pdl(idx_sel_threshold_kernel, dim3(rows), dim3(kTopThreads), 0, st, scores, ld, pos, top_k, z.thr);
+        bk::launch_pdl(idx_sel_gather_kernel, dim3((unsigned) chunks, (unsigned) rows), dim3(kTopThreads), 0, st, scores, ld, pos, top_k, chunk,
+                       chunks, (const uint32_t*) z.thr, z.list, z.count);
+        bk::launch_pdl(idx_sel_final_kernel, dim3(rows), dim3(kTopThreads), 0, st, scores, ld, pos, top_k, chunk, chunks,
+                       (const uint32_t*) z.list, (const int*) z.count, z.cand, sel);
     } else {
         auto* cand = static_cast<uint64_t*>(scratch);
         auto* count = reinterpret_cast<int*>(static_cast<uint8_t*>(scratch) + (size_t) rows * chunks * top_k * sizeof(uint64_t));

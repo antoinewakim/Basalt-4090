@@ -27,7 +27,10 @@ constexpr float VBIN = 8.0f;         // bins per logit unit, centred on zero
 constexpr int VRESCORE = 512;        // threads of a rescoring block (16 warps)
 constexpr int VLIST = 8 * VRESCORE;  // candidate list per block (4096 rows: two 2048-row steps max)
 constexpr float VDELTA = 4.0f;       // rescored: within this of the column's 64th best (approximate) logit
-constexpr float VDEPTH_DELTA = 12.0f; // ... and within this and the caller's `depth` of the best one
+// ... and within this and the caller's `depth` of the best one. Over 3,110 rows of Mistral 5 Nano's answers a word truly within 5.3 of
+// the best was never more than 9.7 from it by the proxy, one within 7 never more than 11.5. (With 12 here a row's list was often a
+// tenth of the vocabulary and more: 320 us a window.)
+constexpr float VDEPTH_DELTA = 9.0f;
 constexpr int VKEEP = 64;            // the sampler's widest narrow list
 constexpr int VTARGET = 2048;        // target disjoint tile-group maxima in the histogram (independent of SM count)
 
