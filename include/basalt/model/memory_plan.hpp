@@ -157,6 +157,8 @@ struct TierAsk {
     int64_t cap = -1;               ///< --expert-cache's per-layer cap (-1: none)
     uint64_t host_available = 0, host_total = 0, host_buffers = 0, ram_reserve = 0;
     uint64_t copies_slack = 0;      ///< core::ExpertTierSpec::copies_slack, on a card alone
+    int card_only = 0;              ///< ... and its card_only, card_only_unless and card_only_spare
+    uint64_t card_only_unless = 0, card_only_spare = 0;
     uint64_t cgroup_available = ~uint64_t{0}, cgroup_limit = ~uint64_t{0};
 };
 
@@ -166,6 +168,7 @@ struct TierAsk {
 struct TierFit {
     int room = 0;   ///< homes per layer the card has room for, before the second cards and the RAM take theirs
     int main = 0, peer = 0, ram = 0, file = 0;
+    int card_only = 0;   ///< of `ram`, the experts per layer the card alone holds
     int64_t base = 0, start = 0;
     uint64_t one_each = 0, one_each_ram = 0;
 };

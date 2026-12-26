@@ -27,13 +27,17 @@ namespace basalt::core {
 bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     uint64_t max_blob = 0;
     for (const ExpertTierSpec::Layer& e : s_.layers) max_blob = std::max<uint64_t>(max_blob, e.blob_bytes);
-    cover_ = homes_.ram;
+    cover_ = homes_.ram - card_only_n_;
     ram_.assign((size_t) n_layers_, nullptr);
     ram_idx_.assign((size_t) n_layers_ * n_expert_, -1);
     spare_.assign((size_t) n_layers_, -1);
     last_miss_.assign((size_t) n_layers_ * n_expert_, 0);
     std::vector<int32_t> device_home;   // [layer * n_expert + e] the slot of a home on either card, or -1
-    if (homes_.main > 0 || homes_.peer > 0) device_home.assign((size_t) n_layers_ * n_expert_, -1);
+    if (homes_.main > 0 || homes_.peer > 0 || card_only_n_ > 0) device_home.assign((size_t) n_layers_ * n_expert_, -1);
+    if (card_only_n_ > 0) {
+        place_card_only();
+        for (size_t i = 0; i < res_.size(); ++i) device_home[i] = res_[i];
+    }
     if (!peers_.empty()) {   // peer_owner_ keeps the global slot l * homes_.peer + n; each card numbers its own from 0
         peer_owner_.assign((size_t) n_layers_ * homes_.peer, -1);
         for (size_t c = 0; c < peers_.size(); ++c) {
@@ -70,6 +74,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
         for (int r = 0; r < n_expert_; ++r) {
             const int e = ranked(l, r);
             const size_t idx = (size_t) l * n_expert_ + e;
+            if (card_only(l, e)) continue;
             switch (core::policy::place_of_rank(homes_, homes_.main > 0 ? 0 : (int) base_n(l), r)) {
                 case core::policy::Place::Main: {
                     int32_t slot = -1;
@@ -144,7 +149,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
                 }
                 ram_compact_span_[(size_t) l] = off;
             } else {
-                spare_[(size_t) l] = cover_;   // one more RAM place per layer takes the experts on the move
+                spare_[(size_t) l] = ram_no_spare_ ? -1 : cover_;   // one more RAM place per layer takes the experts on the move
             }
         }
     }
@@ -155,22 +160,23 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     uint64_t ram_total = 0;
     for (int l = 0; l < n_layers_; ++l) {
         if (cover_ <= 0) continue;
-        const uint64_t span = ram_compact_[(size_t) l]
-                                  ? ram_compact_span_[(size_t) l]
-                                  : s_.layers[(size_t) l].blob_bytes * (uint64_t) (cover_ + 1);
-        ram_total += core::ram_padded(span);
+        ram_total += core::ram_padded(ram_span(l));
     }
     const bool huge = !core::pin_reaches_cma(ram_total);   // (see pin_reaches_cma)
     const bool all_devices = !peers_.empty();
     for (int l = 0; l < n_layers_; ++l) {
-        const ExpertTierSpec::Layer& el = s_.layers[(size_t) l];
         if (cover_ <= 0) continue;
-        const uint64_t span = ram_compact_[(size_t) l] ? ram_compact_span_[(size_t) l] : el.blob_bytes * (uint64_t) (cover_ + 1);
-        if (!ram_allocations_[(size_t) l].allocate(span, true, huge, all_devices)) {
+        if (!ram_allocations_[(size_t) l].allocate(ram_span(l), true, huge, all_devices)) {
             err = s_.name + ": cannot allocate the RAM expert tier";
             return false;
         }
         ram_[(size_t) l] = ram_allocations_[(size_t) l].data();
+    }
+    // The arena's clearing comes before the bytes the load puts there, and after the RAM is locked: once cleared the arena counts as
+    // used memory of the card, and the driver's limit on locked RAM follows what the card has free (host_vmm_cap).
+    if (card_only_n_ > 0 && !base_ready()) {
+        err = s_.name + ": cannot clear the VRAM expert tier";
+        return false;
     }
     // every expert's blob: into its RAM place, and onto the card that is its home, in the start's pass (the file's
     // share is not read)
@@ -204,6 +210,20 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
         }
     }
     return true;
+}
+
+void ExpertTier::place_card_only() {
+    card_only_.assign((size_t) n_layers_ * n_expert_, 0);
+    const std::vector<int32_t>& order = card_rank_.empty() ? rank_ : card_rank_;
+    for (int l = 0; l < n_layers_; ++l)
+        for (int r = 0; r < card_only_n_; ++r) {   // a layer's first slots are the last a lend would reach
+            const size_t base = (size_t) l * n_expert_;
+            const int e = order.empty() ? r : order[base + (size_t) r];
+            const int32_t slot = (int32_t) (base_lo_[(size_t) l] + r);
+            card_only_[base + e] = 1;
+            res_[base + e] = slot;
+            owner_[(size_t) slot] = e;
+        }
 }
 
 bool ExpertTier::init_mxfp4_sectors(int target_layers, std::string& err) {
@@ -288,7 +308,7 @@ bool ExpertTier::attach(std::string& err) {
 void ExpertTier::init_sparse_down() {
     namespace kc = kernels::cpu;
     if (!s_.sparse_down || !(kc::cpu_avx512_novbmi_ok() || kc::cpu_avx2_ok()) || n_layers_ <= 0) return;
-    if (homes_.file > 0 || homes_.main > 0 || !peers_.empty() || any_per_expert() || cover_ != n_expert_) return;
+    if (homes_.file > 0 || homes_.main > 0 || !peers_.empty() || any_per_expert() || cover_ + card_only_n_ != n_expert_) return;
     if (!kc::mxfp4_sparse_down_fits(s_.n_embd, s_.n_ff)) return;
     const size_t down_bytes = (size_t) s_.n_embd * (size_t) (s_.n_ff / 32) * 17u;
     for (int l = 0; l < n_layers_; ++l) {
@@ -306,9 +326,39 @@ void ExpertTier::init_sparse_down() {
         workers.emplace_back([&] {
             for (int l; (l = next.fetch_add(1, std::memory_order_relaxed)) < n_layers_;)
                 for (int e = 0; e < n_expert_; ++e)
-                    kc::mxfp4_permute_down_colmajor(ram_ptr(l, e) + fmt_[(size_t) l].down_off, s_.n_embd, s_.n_ff);
+                    if (pinned(l, e)) kc::mxfp4_permute_down_colmajor(ram_ptr(l, e) + fmt_[(size_t) l].down_off, s_.n_embd, s_.n_ff);
         });
     for (std::thread& w : workers) w.join();
+    if (card_only_n_ > 0) {   // the card alone holds these: through host memory and back, a layer at a time
+        std::vector<uint8_t> down((size_t) card_only_n_ * down_bytes);
+        std::vector<uint8_t*> at((size_t) card_only_n_);
+        cudaError_t ce = cudaSuccess;
+        const auto copy = [&](void* to, const void* from, cudaMemcpyKind kind) {
+            if (ce == cudaSuccess) ce = cudaMemcpyAsync(to, from, down_bytes, kind, copy_stream_);
+        };
+        for (int l = 0; l < n_layers_ && ce == cudaSuccess; ++l) {
+            size_t n = 0;
+            for (int e = 0; e < n_expert_; ++e)
+                if (card_only(l, e)) at[n++] = const_cast<uint8_t*>(slot_ptr(res_[(size_t) l * n_expert_ + e])) + fmt_[(size_t) l].down_off;
+            for (size_t i = 0; i < n; ++i) copy(down.data() + i * down_bytes, at[i], cudaMemcpyDeviceToHost);
+            if (ce == cudaSuccess) ce = cudaStreamSynchronize(copy_stream_);
+            if (ce != cudaSuccess) break;
+            std::atomic<size_t> one{0};
+            std::vector<std::thread> pool;
+            for (int t = 0; t < n_threads; ++t)
+                pool.emplace_back([&] {
+                    for (size_t i; (i = one.fetch_add(1, std::memory_order_relaxed)) < n;)
+                        kc::mxfp4_permute_down_colmajor(down.data() + i * down_bytes, s_.n_embd, s_.n_ff);
+                });
+            for (std::thread& w : pool) w.join();
+            for (size_t i = 0; i < n; ++i) copy(at[i], down.data() + i * down_bytes, cudaMemcpyHostToDevice);
+            if (ce == cudaSuccess) ce = cudaStreamSynchronize(copy_stream_);
+        }
+        if (ce != cudaSuccess) {   // the card's bytes are in two orders now
+            basalt::log::error(s_.area.c_str(), "ordering the card's experts: %s", cudaGetErrorString(ce));
+            tier_failed_ = true;
+        }
+    }
     sparse_down_ = true;
     for (int l = 0; l < n_layers_; ++l) fmt_[(size_t) l].sparse_down = true;
     basalt::log::info(s_.area.c_str(), "sparse column-major W_down: %d layers x %d experts permuted in %.2f s", n_layers_,
@@ -526,9 +576,9 @@ int ExpertTier::ranked(int layer, int r) const {
 // The routing order from the profile file: per layer, the order its pairs come in.  A tier that owns a SLICE of the
 // model's layers (ExpertTierSpec::profile_*, a gpu-mode split card) reads the full profile and keeps the ranking of
 // its own layers - the same slice core::build_expert_rank applies in the CPU unit tests.
-bool ExpertTier::load_rank(std::string& err) {
-    const std::string& path = s_.expert_profile;
-    if (path.empty()) return true;
+bool ExpertTier::load_rank(std::string& err) { return s_.expert_profile.empty() || read_rank(s_.expert_profile, rank_, err); }
+
+bool ExpertTier::read_rank(const std::string& path, std::vector<int32_t>& rank, std::string& err) const {
     const int total_layers = s_.profile_layers > 0 ? s_.profile_layers : n_layers_;
     uint64_t bytes = 0;
     if (!platform::file_size(path, bytes)) {
@@ -538,7 +588,7 @@ bool ExpertTier::load_rank(std::string& err) {
     std::vector<std::pair<int32_t, int32_t>> pairs;
     int64_t slots = 0;
     if (!core::read_expert_profile(core::FileRange{path, 0, bytes}, total_layers, n_expert_, pairs, slots, err)) return false;
-    return core::build_expert_rank(pairs, total_layers, s_.profile_layer_lo, n_layers_, n_expert_, rank_, err);
+    return core::build_expert_rank(pairs, total_layers, s_.profile_layer_lo, n_layers_, n_expert_, rank, err);
 }
 
 uint64_t ExpertTier::slot_cap(int layer, int32_t slot) const {
@@ -731,7 +781,7 @@ void ExpertTier::seed_copies_enqueue(int64_t n_each, bool base_shares) {
         const int64_t n = base_shares ? base_n(l) : n_each;
         const uint64_t top = lead_on_ ? tick_ + (uint64_t) std::max<int64_t>(n, 0) : 0;
         if (lead_on_) tick_ = top;
-        int64_t placed = 0;
+        int64_t placed = base_shares ? card_only_n_ : 0;
         for (int64_t r = 0; r < n_expert_ && placed < n; ++r) {
             const int e = ranked(l, (int) r);
             if (!pinned(l, e) || res_[(size_t) l * n_expert_ + e] >= 0) continue;

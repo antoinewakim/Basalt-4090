@@ -339,6 +339,88 @@ int main() {
         t0.reset();
     }
 
+    // 4a. card_only: some experts live on the card alone. Neither promotions nor partial lends take them; a lend of every slot
+    //     moves them to RAM, and they are copies like any other from then on.
+    {
+        constexpr int kAlone = 5;
+        CHECK(cudaSetDevice(0) == cudaSuccess);
+        uint64_t free0 = 0, total0 = 0;
+        std::string why0;
+        const uint64_t room = 24 * one_each;   // about 24 of 48 experts a layer
+        if (core::vmm::supported() && core::device_memory(-1, free0, total0, why0) && free0 > 4 * room) {
+            core::ExpertTierSpec sp = make_spec(0, /*keep_homes=*/false, "card-only");
+            sp.diag_tier_ram = sp.diag_tier_vram = -1;
+            sp.claims_per_row = 0;
+            sp.card_only = kAlone;
+            sp.card_only_unless = 1ull << 50;
+            sp.lend_segment = core::vmm::granularity();
+            core::ExpertTier tier(sp);
+            core::LoadPlan plan;
+            core::ExpertTier::Reserve res;
+            res.copies = res.homes = res.beside_homes = free0 - room;
+            bool ok = tier.open(res, h_rows, plan, err);
+            if (ok) { core::Loader loader; ok = loader.run(plan, err) && tier.attach(err); }
+            if (!ok) std::fprintf(stderr, "card only: %s\n", err.c_str());
+            CHECK(ok);
+            const auto alone = [&](int e) { return e < kAlone; };   // no profile: the file's order
+            const auto alone_on_card = [&] {
+                bool all = true;
+                for (int l = 0; l < kLayers; ++l)
+                    for (int e = 0; e < kAlone; ++e) all = all && tier.locate(l, e).dev && !tier.host_blob(l, e);
+                return all;
+            };
+            int n = 0;
+            if (ok) {
+                CHECK(alone_on_card());
+                CHECK(tier.ram_bytes() == (uint64_t) kLayers * (kExperts - kAlone) * blob);
+                for (int l = 0; l < kLayers; ++l)
+                    for (int e = 0; e < kExperts; ++e) CHECK(alone(e) == (tier.host_blob(l, e) == nullptr));
+                CHECK(verify_all_resident(tier, 0, data, blob, n) && n >= kLayers * kAlone);
+                const bool full = n == kLayers * kExperts;   // a card with more free memory by now holds every expert: nothing to evict
+                const std::vector<int32_t> before = tier.residency_table();
+                for (int step = 0; step < 400; ++step) {   // other experts come and go
+                    tier.begin_token();
+                    const int l = step % kLayers;
+                    int32_t ids[2] = {(int32_t) (kAlone + (step / 8) % (kExperts - kAlone)), (int32_t) (kAlone + (step / 8 + 17) % (kExperts - kAlone))};
+                    core::ExpertTier::Lookup lk;
+                    CHECK(tier.lookup(l, ids, 2, lk, err));
+                    tier.promote(l, lk);
+                    tier.settle();
+                }
+                CHECK(full || tier.residency_table() != before);
+                CHECK(alone_on_card() && verify_all_resident(tier, 0, data, blob, n));
+                int lends = 0;
+                for (; lends < 64; ++lends) {   // until only their slots could give more
+                    uint64_t free_b = 0, total_b = 0;
+                    std::string why;
+                    CHECK(core::device_memory(-1, free_b, total_b, why));
+                    if (!tier.lend((free_b > tier.free_floor() ? free_b - tier.free_floor() : 0) + sp.lend_segment)) break;
+                    tier.settle();
+                    CHECK(alone_on_card());
+                }
+                CHECK(lends > 0 && lends < 64 && !tier.tier_failed());
+                CHECK(alone_on_card() && verify_all_resident(tier, 0, data, blob, n) && n >= kLayers * kAlone);
+                CHECK(tier.reclaim(err, /*restore=*/true));
+                CHECK(alone_on_card() && verify_all_resident(tier, 0, data, blob, n));
+                tier.lend_all();
+                CHECK(!tier.tier_failed() && tier.slots() == 0);
+                bool same = true;
+                for (int l = 0; l < kLayers; ++l)
+                    for (int e = 0; e < kExperts; ++e) {
+                        const uint8_t* h = tier.host_blob(l, e);
+                        same = same && h && std::memcmp(h, data.data() + ((size_t) l * kExperts + (size_t) e) * blob, (size_t) blob) == 0;
+                        if (alone(e)) same = same && !tier.pinned_blob(l, e);
+                    }
+                CHECK(same);
+                CHECK(tier.ram_bytes() == (uint64_t) kLayers * kExperts * blob);
+                CHECK(tier.reclaim(err, /*restore=*/true));
+                CHECK(tier.slots() > 0 && verify_all_resident(tier, 0, data, blob, n) && n > 0);
+            }
+        } else {
+            std::printf("expert_tier_grow_test: no card memory for the card-only case, skipped\n");
+        }
+    }
+
     // 4b. lead_copies=true beside a peer card: descending seed_stamp and copy_first across lend/reclaim.
     if (n_dev >= 2) {
         uint64_t free1 = 0, total1 = 0;

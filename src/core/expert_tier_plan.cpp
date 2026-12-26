@@ -365,11 +365,48 @@ void ExpertTier::shrink() {
     ext_per_layer_ = 0;
 }
 
+bool ExpertTier::card_only_to_ram() {
+    if (card_only_n_ == 0) return true;
+    std::vector<core::RamAllocation> to((size_t) n_layers_);
+    cudaError_t ce = cudaSuccess;
+    for (int l = 0; l < n_layers_; ++l) {
+        const uint64_t blob = s_.layers[(size_t) l].blob_bytes;
+        if (!to[(size_t) l].allocate(blob * (uint64_t) card_only_n_, /*pin=*/false, /*huge=*/false)) return false;
+        uint8_t* at = to[(size_t) l].data();
+        for (int e = 0; e < n_expert_; ++e) {
+            if (!card_only(l, e)) continue;
+            const int32_t s = res_[(size_t) l * n_expert_ + e];
+            if (s < 0) return false;
+            if (ce == cudaSuccess) ce = cudaMemcpyAsync(at, slot_ptr(s), blob, cudaMemcpyDeviceToHost, copy_stream_);
+            at += blob;
+        }
+    }
+    if (const cudaError_t se = cudaStreamSynchronize(copy_stream_); ce == cudaSuccess) ce = se;
+    if (ce != cudaSuccess) {
+        basalt::log::error(s_.area.c_str(), "tier card-only copy: %s", cudaGetErrorString(ce));
+        return false;
+    }
+    for (int l = 0; l < n_layers_; ++l)
+        for (int e = 0, n = 0; e < n_expert_; ++e)
+            if (card_only(l, e)) ram_idx_[(size_t) l * n_expert_ + e] = cover_ + n++;
+    moved_ = std::move(to);
+    basalt::log::info(s_.area.c_str(), "the card needs its slots: the %d experts per layer it held alone are in RAM from now on (%.1f GiB)",
+                      card_only_n_, (double) card_only_n_ * (double) one_each_ / 1073741824.0);
+    card_only_.clear();
+    card_only_n_ = 0;
+    return true;
+}
+
 void ExpertTier::lend_all() {
     trickle_stop();
     shrink();
     if (lent_per_layer_ > 0 || !cache_.valid() || homes_.main > 0) return;
     settle();
+    if (!card_only_to_ram()) {
+        basalt::log::error(s_.area.c_str(), "no RAM for the experts the card held alone");
+        tier_failed_ = true;
+        return;
+    }
     for (int l = 0; l < n_layers_; ++l) recall(l, base_lo_[(size_t) l], live_n(l));
     std::fill(res_.begin(), res_.end(), -1);
     owner_.clear();
@@ -707,6 +744,7 @@ bool ExpertTier::lend(uint64_t bytes, bool scratch, uint64_t preserve, int stage
         int64_t k = 0;
         while (k < live_n(l) && phys_[(size_t) (base_lo_[(size_t) l] + k)] < kept_slots) ++k;
         keep[(size_t) l] = k;
+        if (k < card_only_n_) return false;
     }
     settle();
     const int64_t had = slots();
@@ -828,6 +866,10 @@ bool ExpertTier::rebalance_weighted_base(uint64_t& free_b, uint64_t room, std::s
     for (int l = 0; l < n_layers_; ++l)
         if (base_n(l) > new_cap) { overflow = true; break; }
     if (!overflow) return true;
+    if (card_only_n_ > 0) {   // its slots hold the only copies: fewer extra slots instead of another base layout
+        for (int l = 0; l < n_layers_; ++l) ext_n_ = std::min<int64_t>(ext_n_, n_expert_ - base_n(l));
+        return true;
+    }
     // Moving slots to smaller experts can free room for a larger extension. Rebalance once more if it
     // would overfill a layer, then cap it. Only the final layout needs its experts copied back.
     settle();

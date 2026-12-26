@@ -143,6 +143,13 @@ struct ExpertTierSpec {
     /// Pinned slots (PinnedRelay) the promotions of layers in ordinary RAM go through, for a copies-only tier alone on its card;
     /// 0: those layers keep the copies the start gave them.
     int relay_slots = 0;
+    /// A copies-only tier alone on its card, one blob size a layer: this many of each layer's experts, the first in
+    /// `card_only_profile`'s order, live on the card alone, without a place in RAM. Neither a promotion nor a lend takes their slots, so
+    /// they are fewer where the card has less than `card_only_spare` bytes of slots beside them for prompts and caches; and none where
+    /// RAM keeps `card_only_unless` bytes free with every expert in it. Should the card need every slot, they move to RAM for good.
+    int card_only = 0;
+    std::string card_only_profile;
+    uint64_t card_only_unless = 0, card_only_spare = 0;
     /// The copies a prompt borrowed come back at most this many a window (trickle) while the answer is being written, instead of all
     /// before its first token, for a copies-only tier alone on its card; 0: all at once in reclaim. Only the first `trickle_layers`
     /// layers wait, the ones whose windows look up and issue; the others' copies are back when reclaim returns.
@@ -575,7 +582,16 @@ private:
     bool finish_bulk();
     bool pinned(int layer, int e) const { return ram_idx_[(size_t) layer * n_expert_ + e] >= 0; }
     /// A lead tier's expert only RAM homes (no second card holds it): a lend and a take-back favour its copy.
-    bool ram_homed(int layer, int e) const { return !ram_home_.empty() && ram_home_[(size_t) layer * n_expert_ + e] != 0; }
+    /// So does an expert the card alone holds.
+    bool ram_homed(int layer, int e) const {
+        return card_only(layer, e) || (!ram_home_.empty() && ram_home_[(size_t) layer * n_expert_ + e] != 0);
+    }
+    /// ExpertTierSpec::card_only: the card holds the only copy, in a base slot nothing else takes.
+    bool card_only(int layer, int e) const { return !card_only_.empty() && card_only_[(size_t) layer * n_expert_ + e] != 0; }
+    bool read_rank(const std::string& path, std::vector<int32_t>& rank, std::string& err) const;
+    void place_card_only();                              ///< their slots, a layer's first ones, before the load reads them there
+    bool card_only_to_ram();                             ///< they get places in RAM (moved_) and are copies like any other from then on
+    uint64_t ram_span(int layer) const;                  ///< bytes of the layer's RAM places
     bool cuda_pinned(int layer) const {
         return layer >= 0 && (size_t) layer < ram_pins_.size() && ram_pins_[(size_t) layer].registered_bytes > 0;
     }
@@ -743,6 +759,11 @@ private:
     std::vector<uint64_t> ram_compact_off_; ///< [layer * n_expert + e] byte offset in ram_[layer] when ram_compact_[layer]
     core::policy::Homes homes_;
     std::vector<int32_t> rank_;             ///< [layer * n_expert + rank] expert; empty: the file's order
+    std::vector<int32_t> card_rank_;        ///< as rank_, from card_only_profile: it only picks the experts the card alone holds
+    int card_only_n_ = 0;                   ///< experts a layer the card alone holds (ExpertTierSpec::card_only)
+    bool ram_no_spare_ = false;             ///< the RAM tier has no swap place: it opened beside card-only experts
+    std::vector<uint8_t> card_only_;        ///< [layer * n_expert + e] 1 for those; empty without any
+    std::vector<core::RamAllocation> moved_;   ///< [layer] ordinary RAM for them after card_only_to_ram(): places cover_ and up
     int cover_ = 0;                         ///< experts per layer in the RAM tier
     int ram_places_ = 0;                    ///< RAM places per layer the load holds for the lead copies (past the RAM head); 0: none
     bool lead_on_ = false;                  ///< a lead-copies tier: the copy slots fill from RAM, so no extra slots open beside the prompt workspaces

@@ -334,14 +334,31 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
         return slots;
     };
     int ram_slots = ram_in();
-    // Copies alone need neither a layer's spare place nor all the room kept for later buffers (ExpertTierSpec::copies_slack)
-    const bool snug = s_.copies_slack > 0 && ram_slots < n_expert_ && !ram_given && !unified && !any_per_expert && peers_.empty() &&
-                      core::ram_tier_room(usable + std::min(s_.copies_slack, plan_extra), plan_extra, true) >= compact_ram_total;
+    // Copies alone need neither a layer's spare place nor all the room kept for later buffers (ExpertTierSpec::copies_slack),
+    // nor a place for the experts the card alone holds (ExpertTierSpec::card_only)
+    const bool alone = !ram_given && !unified && !any_per_expert && peers_.empty();
+    const uint64_t snug_room = core::ram_tier_room(usable + std::min(s_.copies_slack, plan_extra), plan_extra, true);
+    int card_only = 0;
+    if (alone && s_.lend_segment > 0 && core::vmm::supported() && cap_per_layer_ < 0 && !s_.diag_tier_frozen && !s_.keep_homes)
+        card_only = core::policy::card_only_count(s_.card_only, snug_room, compact_ram_total, s_.card_only_unless, copies, one_each, s_.card_only_spare);
+    if (card_only > 0 && rank_.empty() && !s_.card_only_profile.empty()) {
+        std::string why_not;
+        if (!read_rank(s_.card_only_profile, rank_, why_not)) {
+            basalt::log::warn(s_.area.c_str(), "every expert stays in RAM: %s", why_not.c_str());
+            rank_.clear();
+            card_only = 0;
+        } else {
+            card_rank_ = std::move(rank_);   // it picks these experts only: the copies start in the file's order as without it
+            rank_.clear();
+        }
+    }
+    const uint64_t copies_ram = compact_ram_total - (uint64_t) card_only * one_each_ram;
+    const bool snug = s_.copies_slack > 0 && ram_slots < n_expert_ && alone && snug_room >= copies_ram;
     if (snug) ram_slots = n_expert_;
     else if (s_.copies_slack > 0 && ram_slots < n_expert_ && !ram_given && peers_.empty())
         basalt::log::warn(s_.area.c_str(), "%.1f GiB of RAM is free: with about %.0f GiB free at the start (close other programs) "
                           "every expert would fit in RAM and answers would come faster", (double) avail / 1073741824.0,
-                          std::ceil((double) (compact_ram_total + compact_ram_total / 36 + plan_extra + ram_reserve - std::min(s_.copies_slack, plan_extra)) / 1073741824.0));
+                          std::ceil((double) (copies_ram + copies_ram / 36 + plan_extra + ram_reserve - std::min(s_.copies_slack, plan_extra)) / 1073741824.0));
     // what the machine can give the tier whatever else runs: its RAM (or the container's) less the engine's own buffers.
     // The home-versus-copies choice reads this alone, so the cache state at start never moves it.
     const uint64_t phys = platform::total_physical_memory();
@@ -443,10 +460,12 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
         peer_slots = uniform_peer_slots;
         homes_ = core::policy::plan_homes(n_expert_, main_homes, peer_slots, ram_slots, ram_cap);
     }
+    card_only_n_ = homes_.main == 0 && homes_.peer == 0 && homes_.file == 0 && homes_.ram == n_expert_ ? card_only : 0;
+    ram_no_spare_ = card_only_n_ > 0;
     const bool use_compact_est = any_per_expert && homes_.ram > 0 && homes_.file == 0;
     uint64_t est_ram_bytes =
         use_compact_est ? ((homes_.main + homes_.peer) > 0 ? cold_ram_bytes(homes_.main + homes_.peer) : compact_ram_total)
-                        : (uint64_t) (homes_.ram + 1) * one_each_ram;
+                        : (uint64_t) (homes_.ram - card_only_n_ + (ram_no_spare_ ? 0 : 1)) * one_each_ram;
     uint64_t ram_floor = platform::effective_ram_reserve(hm, ram_reserve, true) + plan_extra + tier_extra +
                          (homes_.ram > 0 ? core::pin_tracking_bytes(est_ram_bytes) : 0);
     // What the tiers' plans add up to against the free RAM the machine showed: a split's tiers plan one after another
@@ -721,8 +740,12 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     }
     basalt::log::info(s_.area.c_str(), "expert homes of %d per layer: main card %d, second card %d, RAM %d, file %d; main card copies %lld "
                  "(%.0f MiB free as the tier opened)",
-                 n_expert_, homes_.main, homes_.peer, homes_.ram, homes_.file, (long long) (per_layer_ + ext_per_layer_ - homes_.main),
+                 n_expert_, homes_.main + card_only_n_, homes_.peer, homes_.ram - card_only_n_, homes_.file,
+                 (long long) (per_layer_ + ext_per_layer_ - homes_.main - card_only_n_),
                  (double) free_b / 1048576.0);
+    if (card_only_n_ > 0)
+        basalt::log::info(s_.area.c_str(), "%d experts per layer live on the card alone: %.1f GiB less RAM", card_only_n_,
+                          (double) card_only_n_ * (double) one_each_ram / 1073741824.0);
     program::warn_spill(spill(), peers_.empty() ? ", or --gpu 0,1 --gpu-mode peer" : "");
     basalt::log::info(s_.area.c_str(), "VRAM expert tier %.2f GiB, %lld of %d experts per layer (%.0f%%); CPU pool %d workers",
                  cache_.gib(), (long long) per_layer_, n_expert_, 100.0 * (double) per_layer_ / n_expert_, pool_->workers());
@@ -970,10 +993,16 @@ uint64_t ExpertTier::blob_off_at(int layer, int e) const {
     return s_.range.offset + s_.layers[(size_t) layer].offset + blob_rel_off_at(layer, e);
 }
 
+uint64_t ExpertTier::ram_span(int layer) const {
+    if (!ram_compact_.empty() && ram_compact_[(size_t) layer]) return ram_compact_span_[(size_t) layer];
+    return s_.layers[(size_t) layer].blob_bytes * (uint64_t) (cover_ + (ram_no_spare_ ? 0 : 1));
+}
+
 uint8_t* ExpertTier::ram_ptr(int layer, int e) const {
     if (!ram_compact_.empty() && ram_compact_[(size_t) layer])
         return ram_[(size_t) layer] + (size_t) ram_compact_off_[(size_t) layer * n_expert_ + (size_t) e];
     const int32_t r = ram_idx_[(size_t) layer * n_expert_ + e];
+    if (r >= cover_ && !moved_.empty()) return moved_[(size_t) layer].data() + (size_t) (r - cover_) * (size_t) s_.layers[(size_t) layer].blob_bytes;
     return ram_[(size_t) layer] + (size_t) r * (size_t) s_.layers[(size_t) layer].blob_bytes;
 }
 

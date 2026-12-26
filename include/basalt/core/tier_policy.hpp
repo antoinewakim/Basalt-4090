@@ -584,6 +584,15 @@ inline int lead_places_fit(int homes_ram, int cap, uint64_t room_bytes, BytesFn&
 /// take-back that brings the newest first brings the hottest first, before any decode has stamped them.
 inline uint64_t seed_stamp(uint64_t top, int64_t put) { return top > (uint64_t) put ? top - (uint64_t) put : 1; }
 
+/// ExpertTierSpec::card_only: how many of a layer's experts live on the card alone. None where `ram_room` keeps `unless` bytes free
+/// beside `all` experts; else `want`, at most what leaves `spare` bytes of the `copies` slots a layer to prompts and caches, and half of them.
+inline int card_only_count(int want, uint64_t ram_room, uint64_t all, uint64_t unless, int copies, uint64_t one_each, uint64_t spare) {
+    if (want <= 0 || copies <= 0 || one_each == 0 || ram_room >= all + unless) return 0;
+    const uint64_t base = (uint64_t) copies * one_each;
+    const uint64_t room = base > spare ? (base - spare) / one_each : 0;
+    return (int) std::min<uint64_t>({(uint64_t) want, room, (uint64_t) copies / 2});
+}
+
 /// Whether a copy of one expert is kept (by a lend) or brought back (by a take-back) before a copy of another. In a lead
 /// tier an expert only RAM homes comes first: without its copy the CPU serves it, while the second card serves a copy the
 /// lend lost. Among the same kind the more recently used comes first. A tier with no lead copies has no such expert, and

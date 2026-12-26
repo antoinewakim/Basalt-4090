@@ -639,6 +639,10 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
     if (req.gpus.cards.size() <= 1) {
         s.copies_slack = kCopiesSlack;
+        s.card_only = (int) core::exp_flag("card_only", kCardOnly);
+        s.card_only_profile = platform::install_root() + "/data/profiles/mistral5-72x512.prof";
+        s.card_only_unless = kCardOnlyUnless;
+        s.card_only_spare = sizing.pool + kCardOnlySpare;
         s.relay_slots = (int) core::exp_flag("relay", kRelaySlots);
         s.trickle = (int) core::exp_flag("trickle", kTrickle);
         s.trickle_layers = g.n_moe;   // (the drafter's block, the last layer, takes no part in the windows' promotions)

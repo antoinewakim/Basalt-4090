@@ -33,9 +33,9 @@ A long chat stays quick. Eight facts were hidden in each of these texts, and all
 | Text | First word | Prefill | Decode | Facts found |
 |---|---:|---:|---:|---:|
 | 120K tokens | 12 s | 10,190 | 190 | 8 of 8 |
-| 252K | 26 s | 9,780 | 192 | 8 of 8 |
-| 504K | 59 s | 8,540 | 181 | 8 of 8 |
-| 1,009K | 190 s | 5,310 | 149 | 8 of 8 |
+| 254K | 26 s | 9,740 | 217 | 8 of 8 |
+| 509K | 60 s | 8,520 | 200 | 8 of 8 |
+| 1,019K | 201 s | 5,070 | 178 | 8 of 8 |
 
 ### Qwen3.8-Flash-Next (125B, GSQ-RCO IQ3_XXS, 256K context)
 
@@ -92,7 +92,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
 
   | Model | RAM | Disk |
   |---|---|---:|
-  | Mistral 5 Nano | 64 GB, about 51 GB of it free at the start. With less free it runs much slower | 59 GB |
+  | Mistral 5 Nano | 64 GB, about 47 GB of it free at the start. With less free it runs much slower | 59 GB |
   | Flash-Next | 64 GB. With 32 GB a long prompt takes 10 seconds and more | 80 to 88 GB |
   | Muse Glimmer | 16 GB should do | 18 GB |
 - **Windows** 10 (1903+) or 11, x64. Linux should build too, but is untested here.
@@ -150,7 +150,8 @@ The short version; each with its measured effect in [docs/rtx-4090.md](docs/rtx-
 - **Prompts on the INT8 tensor cores.** The 4090 lacks the 50-series' FP4 and FP8 cores, and its FP16 with FP32 sums is four times slower than
   INT8. Muse Glimmer's and Mistral's prompt products run as INT8 with exact sums, Flash-Next's dense ones with FP16 sums.
 - **Experts between card, RAM and CPU.** The card's cache keeps learning also where Windows does not let RAM be pinned, short prompts share
-  their experts between CPU and PCIe so that both finish together, and the answer starts before the cache is refilled.
+  their experts between CPU and PCIe so that both finish together, and the answer starts before the cache is refilled. Mistral's most used
+  experts live on the card alone, which leaves 3.6 GB more RAM to other programs.
 - **Decode kernels bound by the card's memory,** not by its cores, and drafts kept only while they pay.
 - **Flash-Next's n-gram table** in the RAM no program uses, **Mistral's image encoder** streamed from the SSD only while it reads a picture.
 

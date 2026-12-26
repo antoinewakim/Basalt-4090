@@ -87,9 +87,13 @@ TierFit plan_tier(const TierAsk& a) {
     const uint64_t plan_extra = core::plan_reserve(a.ram_reserve) - a.ram_reserve;
     const uint64_t usable = platform::ram_usable(avail_hm, a.ram_reserve, true);
     uint64_t tier_extra = 0;
+    const uint64_t snug_room = core::ram_tier_room(usable + std::min(a.copies_slack, plan_extra), plan_extra, true);
+    const uint64_t all_ram = (uint64_t) a.n_expert * f.one_each_ram;
+    const int card_only = a.peer_slots == 0 && a.cap < 0
+                              ? core::policy::card_only_count(a.card_only, snug_room, all_ram, a.card_only_unless, copies, f.one_each, a.card_only_spare)
+                              : 0;
     const auto ram_slots = [&] {
-        if (a.copies_slack > 0 && tier_extra == 0 && a.peer_slots == 0 &&
-            core::ram_tier_room(usable + std::min(a.copies_slack, plan_extra), plan_extra, true) >= (uint64_t) a.n_expert * f.one_each_ram)
+        if (a.copies_slack > 0 && tier_extra == 0 && a.peer_slots == 0 && snug_room >= all_ram - (uint64_t) card_only * f.one_each_ram)
             return a.n_expert;
         const uint64_t places = core::ram_tier_room(usable, plan_extra + tier_extra, true) / f.one_each_ram;
         return (int) std::min<uint64_t>(places > 0 ? places - 1 : 0, (uint64_t) a.n_expert);
@@ -114,6 +118,7 @@ TierFit plan_tier(const TierAsk& a) {
     f.peer = h.peer;
     f.ram = h.ram;
     f.file = h.file;
+    f.card_only = h.main == 0 && h.peer == 0 && h.file == 0 && h.ram == a.n_expert ? card_only : 0;
     f.base = h.main > 0 ? h.main : copies;
     if (h.main == 0 && f.base < a.top_k) return f;   // the tier refuses: not enough device memory
     // plan_ext: the slots beside the base arena and a short prompt's reserve, while experts are left to cache
@@ -156,7 +161,7 @@ void plan_tier_card(CardMemory& c, TierAsk t, int n_layers, const std::string& r
     p.cards[at] = c;
     const int64_t held = std::min<int64_t>(f.start + f.peer, t.n_expert);
     p.host.experts += std::max<int64_t>(0, (int64_t) t.n_expert - held) * n_layers;
-    p.host.expert_bytes += (uint64_t) f.ram * f.one_each_ram;
+    p.host.expert_bytes += (uint64_t) (f.ram - f.card_only) * f.one_each_ram;
 }
 
 int64_t largest_context(int64_t lo, int64_t hi, int64_t step, const std::function<bool(int64_t)>& ok) {

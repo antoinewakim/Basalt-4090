@@ -442,7 +442,12 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     t.host_total = hm.capacity(phys).shared_room(true);
     t.host_buffers = p.host.pinned;
     t.ram_reserve = platform::ram_reserve();
-    if (req.gpus.cards.size() <= 1) t.copies_slack = kCopiesSlack;
+    if (req.gpus.cards.size() <= 1) {
+        t.copies_slack = kCopiesSlack;
+        t.card_only = kCardOnly;
+        t.card_only_unless = kCardOnlyUnless;
+        t.card_only_spare = sz.pool + kCardOnlySpare;
+    }
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;
     peers.rooms = ask.cards;

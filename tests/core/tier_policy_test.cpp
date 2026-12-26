@@ -915,6 +915,18 @@ int main() {
         CHECK(lead_places_fit(106, 106, ~0ull, bytes_for) == 106);                     // nothing wanted past the head
         CHECK(lead_places_fit(106, 50, ~0ull, bytes_for) == 106);                      // never below the head
     }
+    // the experts the card alone holds: 40 of 512 a layer of 93 MiB, 180 copies a layer
+    {
+        const uint64_t MiB = 1ull << 20, GiB = 1ull << 30, all = 47 * GiB, each = 93 * MiB;
+        CHECK(card_only_count(40, 49 * GiB, all, 12 * GiB, 180, each, 8 * GiB) == 40);
+        CHECK(card_only_count(40, 30 * GiB, all, 12 * GiB, 180, each, 8 * GiB) == 40);    // RAM short of every expert
+        CHECK(card_only_count(40, 59 * GiB, all, 12 * GiB, 180, each, 8 * GiB) == 0);     // RAM to spare: every expert stays in it
+        CHECK(card_only_count(40, 49 * GiB, all, 12 * GiB, 100, each, 8 * GiB) == 11);    // what prompts and caches leave of 9,300 MiB
+        CHECK(card_only_count(40, 49 * GiB, all, 12 * GiB, 80, each, 8 * GiB) == 0);
+        CHECK(card_only_count(40, 49 * GiB, all, 12 * GiB, 30, each, 0) == 15);           // half of the copies at most
+        CHECK(card_only_count(0, 49 * GiB, all, 12 * GiB, 180, each, 0) == 0);
+        CHECK(card_only_count(40, 49 * GiB, all, 12 * GiB, 0, each, 0) == 0);
+    }
     // the seed and the restore stamp with the hottest newest, so a lend keeps the hottest and a take-back returns them first
     {
         const uint64_t top = 1000;

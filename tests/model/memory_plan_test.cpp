@@ -543,6 +543,20 @@ int main() {
         t.free = 2048 * kMiB;
         f = plan_tier(t);
         CHECK(f.main == 0 && f.ram == 64 && f.base == (2048 - 512) / 40 && f.start == f.base);
+        // experts the card alone holds (card_only): only where RAM would not keep `unless` free with all 2560 MiB of them in it
+        t.copies_slack = 1024 * kMiB;
+        t.card_only = 10;
+        t.card_only_unless = 8192 * kMiB;
+        f = plan_tier(t);
+        CHECK(f.card_only == 0 && f.ram == 64);
+        t.host_available = 4096 * kMiB + 4096 * kMiB;
+        f = plan_tier(t);
+        CHECK(f.main == 0 && f.ram == 64 && f.card_only == 10 && f.base == (2048 - 512) / 40);
+        t.card_only_spare = (38 - 7) * 40 * kMiB;
+        CHECK(plan_tier(t).card_only == 7);
+        t.host_available = 1ull << 40;
+        t.copies_slack = t.card_only_unless = t.card_only_spare = 0;
+        t.card_only = 0;
         t.cap = 16;   // --expert-cache: 16 a layer at most
         f = plan_tier(t);
         CHECK(f.base == 16 && f.start == 16);

@@ -99,6 +99,10 @@ The projections, the head and the caches sit on the main card. The embedding sta
 can cache copies of experts held in RAM (about 270 of 512 a layer on a 32 GB card). With less RAM, the shared expert
 tier can give some experts a permanent home on the card.
 
+In this fork, where RAM would keep less than 12 GiB free with every expert in it, the 40 most used experts of each layer (the first in
+`data/profiles/mistral5-72x512.prof`) are on the card alone: 3.6 GiB less RAM. No prompt or cache takes their slots. If the card must give up
+every slot (`SLEEP`, or a card too full for the context), they move to RAM and stay there until the next start.
+
 If the startup log shows expert homes on the main card and long prompts fall back to decode windows, a smaller
 `--expert-cache` can leave room for prompt staging. This can move more experts to the file tier and slow decode.
 
