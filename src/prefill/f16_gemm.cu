@@ -11,6 +11,7 @@
 #include <mutex>
 
 namespace basalt::prefill::f16 {
+#if BASALT_CUDA_CC < 90
 namespace {
 
 // A block: Bt tokens x kBr rows of W over the whole K in steps of kBk, two cp.async stages; a warp 64 tokens x 64 rows.
@@ -127,6 +128,30 @@ __device__ __forceinline__ void run(const Args& p, uint16_t* As, uint16_t* Bs, i
     }
 }
 
+// A block's sums again in FP32, stored over the ones that left FP16's range only (`over`): the others' bits are their own.
+// A call of its own: inlined, a second set of sums spills far more registers in every block's loop.
+template <bool Bf16, int kBt>
+__device__ __noinline__ void again(const Args p, uint16_t* As, uint16_t* Bs, int t0, int n0, uint4 over) {
+    const int tid = (int) threadIdx.x, lane = tid & 31, warp = tid >> 5, wt = warp & (kBt / kWt - 1), wr = warp / (kBt / kWt);
+    float acc[kMt][kNr][4];
+    run<true, kBt>(p, As, Bs, t0, n0, acc);
+#pragma unroll
+    for (int m = 0; m < kMt; ++m) {
+        const uint32_t bits = m == 0 ? over.x : m == 1 ? over.y : m == 2 ? over.z : over.w;
+#pragma unroll
+        for (int n = 0; n < kNr; ++n)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                const int t = t0 + wt * kWt + m * 16 + (e >> 1) * 8 + (lane >> 2);
+                const int r = n0 + wr * kWr + n * 8 + 2 * (lane & 3) + (e & 1);
+                if ((bits >> (n * 4 + e) & 1) == 0 || t >= p.T || r >= p.N) continue;
+                const int64_t i = (int64_t) t * p.ldy + r;
+                if constexpr (Bf16) ((uint16_t*) p.Y)[i] = __bfloat16_as_ushort(__float2bfloat16_rn(acc[m][n][e]));
+                else ((float*) p.Y)[i] = acc[m][n][e];
+            }
+    }
+}
+
 template <bool Bf16, bool Force32, int kBt>
 __global__ void __launch_bounds__(threads_of(kBt), 1) gemm_kernel(const __grid_constant__ Args p) {
     extern __shared__ __align__(16) uint16_t smem[];
@@ -134,22 +159,9 @@ __global__ void __launch_bounds__(threads_of(kBt), 1) gemm_kernel(const __grid_c
     const int b = (int) blockIdx.x, kGroup = kGroupTokens / kBt, per = kGroup * p.row_tiles, grp = b / per, in = b - grp * per;
     const int wide = min(kGroup, p.tok_tiles - grp * kGroup);
     const int t0 = (grp * kGroup + in % wide) * kBt, n0 = (in / wide) * kBr;
-    float acc[kMt][kNr][4];
-    if constexpr (Force32) {
-        run<true, kBt>(p, As, Bs, t0, n0, acc);
-    } else {
-        run<false, kBt>(p, As, Bs, t0, n0, acc);
-        // inf - inf and inf * 0 leave a NaN, and x - x is 0 only for a finite x
-        float bad = 0.0f;
-#pragma unroll
-        for (int m = 0; m < kMt; ++m)
-#pragma unroll
-            for (int n = 0; n < kNr; ++n)
-#pragma unroll
-                for (int e = 0; e < 4; ++e) bad += acc[m][n][e] - acc[m][n][e];
-        if (__syncthreads_or(!(bad == 0.0f))) run<true, kBt>(p, As, Bs, t0, n0, acc);
-    }
     const int tid = (int) threadIdx.x, lane = tid & 31, warp = tid >> 5, wt = warp & (kBt / kWt - 1), wr = warp / (kBt / kWt);
+    float acc[kMt][kNr][4];
+    run<Force32, kBt>(p, As, Bs, t0, n0, acc);
 #pragma unroll
     for (int m = 0; m < kMt; ++m)
 #pragma unroll
@@ -163,13 +175,28 @@ __global__ void __launch_bounds__(threads_of(kBt), 1) gemm_kernel(const __grid_c
                 const int64_t i = (int64_t) t * p.ldy + r;
                 const float v0 = acc[m][n][h * 2], v1 = acc[m][n][h * 2 + 1];
                 if constexpr (Bf16) {
-                    const uint32_t lo = __bfloat16_as_ushort(__float2bfloat16_rn(v0)), hi = __bfloat16_as_ushort(__float2bfloat16_rn(v1));
+                    const uint32_t lo = __bfloat16_as_ushort(__float2bfloat16_rn(v0));
+                    const uint32_t hi = __bfloat16_as_ushort(__float2bfloat16_rn(v1));
                     *reinterpret_cast<uint32_t*>((uint16_t*) p.Y + i) = lo | (hi << 16);
                 } else {
                     *reinterpret_cast<float2*>((float*) p.Y + i) = make_float2(v0, v1);
                 }
             }
         }
+    if constexpr (!Force32) {
+        uint4 over = {0, 0, 0, 0};   // a bit a sum: not finite
+        static_assert(kMt == 4 && kNr * 4 == 32);
+#pragma unroll
+        for (int n = 0; n < kNr; ++n)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                over.x |= (uint32_t) !isfinite(acc[0][n][e]) << (n * 4 + e);
+                over.y |= (uint32_t) !isfinite(acc[1][n][e]) << (n * 4 + e);
+                over.z |= (uint32_t) !isfinite(acc[2][n][e]) << (n * 4 + e);
+                over.w |= (uint32_t) !isfinite(acc[3][n][e]) << (n * 4 + e);
+            }
+        if (__syncthreads_or((over.x | over.y | over.z | over.w) != 0)) again<Bf16, kBt>(p, As, Bs, t0, n0, over);
+    }
 }
 
 template <bool Bf16, bool Force32, int kBt>
@@ -180,7 +207,8 @@ void launch_tile(Args p, cudaStream_t s) {
     int dev = 0;
     cudaGetDevice(&dev);
     std::call_once(raised[dev & 31], [] {
-        if (const cudaError_t e = cudaFuncSetAttribute(gemm_kernel<Bf16, Force32, kBt>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_of(kBt));
+        if (const cudaError_t e = cudaFuncSetAttribute(gemm_kernel<Bf16, Force32, kBt>,
+                                                       cudaFuncAttributeMaxDynamicSharedMemorySize, smem_of(kBt));
             e != cudaSuccess) {
             basalt::log::error("basalt", "prefill f16 gemm: %d bytes of shared memory: %s", smem_of(kBt), cudaGetErrorString(e));
             std::exit(1);
@@ -189,13 +217,18 @@ void launch_tile(Args p, cudaStream_t s) {
     gemm_kernel<Bf16, Force32, kBt><<<(unsigned) (p.tok_tiles * p.row_tiles), threads_of(kBt), smem_of(kBt), s>>>(p);
 }
 int sm_count() {
-    static const int sms = [] { int d = 0, v = 0; cudaGetDevice(&d); cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, d); return std::max(v, 1); }();
+    static const int sms = [] {
+        int d = 0, v = 0;
+        cudaGetDevice(&d);
+        cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, d);
+        return std::max(v, 1);
+    }();
     return sms;
 }
 template <bool Bf16, bool Force32>
 void launch(const Args& p, cudaStream_t s) {
     const int sms = sm_count();
-    // the launch's waves times a tile's time: measured on an RTX 4090, a 256-token tile takes 1.65 times a 128-token one
+    // the launch's waves times a tile's time (a 256-token tile takes less than twice a 128-token one); both give the same bits
     const auto cost = [&](int bt) { return ((p.T + bt - 1) / bt * p.row_tiles + sms - 1) / sms * (bt == 256 ? 1.65 : 1.0); };
     if (cost(256) <= cost(128)) launch_tile<Bf16, Force32, 256>(p, s);
     else launch_tile<Bf16, Force32, 128>(p, s);
@@ -203,15 +236,17 @@ void launch(const Args& p, cudaStream_t s) {
 
 }  // namespace
 
-bool supported(const uint16_t* X, const uint16_t* W, int64_t T, int64_t N, int64_t K) {
-#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC >= 90
-    return false;
-#else
-    return T > 0 && N > 0 && N % 2 == 0 && K >= kBk && K % kBk == 0 && (((uintptr_t) X | (uintptr_t) W) & 15) == 0;
-#endif
+bool supported(const uint16_t* X, const uint16_t* W, const void* Y, Out out, int64_t T, int64_t N, int64_t K, int64_t ldy) {
+    const uintptr_t pair = out == Out::BF16 ? 3 : 7;   // the stores write two values at once
+    return T > 0 && N > 0 && N % 2 == 0 && ldy % 2 == 0 && K >= kBk && K % kBk == 0 &&
+           (((uintptr_t) X | (uintptr_t) W) & 15) == 0 && ((uintptr_t) Y & pair) == 0;
 }
 
-bool pays(int64_t T, int64_t N) { return (T + 127) / 128 * ((N + kBr - 1) / kBr) >= 5 * sm_count() / 8; }
+void warm() {
+    cudaFuncAttributes a;
+    (void) cudaFuncGetAttributes(&a, gemm_kernel<false, false, 256>);
+    (void) cudaGetLastError();
+}
 
 void gemm(const uint16_t* X, const uint16_t* W, void* Y, Out out, int64_t T, int64_t N, int64_t K, int64_t ldy, void* stream,
           bool force_fp32) {
@@ -224,5 +259,14 @@ void gemm(const uint16_t* X, const uint16_t* W, void* Y, Out out, int64_t T, int
         std::exit(1);
     }
 }
+
+#else   // later cards add FP32 as fast: no kernel is built
+bool supported(const uint16_t*, const uint16_t*, const void*, Out, int64_t, int64_t, int64_t, int64_t) { return false; }
+void warm() {}
+void gemm(const uint16_t*, const uint16_t*, void*, Out, int64_t, int64_t, int64_t, int64_t, void*, bool) {
+    basalt::log::error("basalt", "prefill f16 gemm: not built from sm_90 up");
+    std::exit(1);
+}
+#endif
 
 }  // namespace basalt::prefill::f16

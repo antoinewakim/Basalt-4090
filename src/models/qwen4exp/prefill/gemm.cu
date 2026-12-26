@@ -198,11 +198,12 @@ void thin_launch(bool f16, const uint16_t* X, ThinSegs& sg, int64_t T, int64_t K
     }
 }
 
-// Whether an FP16 product runs on the FP16-accumulate kernel (prefill/f16_gemm.hpp); the thin products stay on theirs, and
-// a launch too small to fill the card on cuBLAS.  --exp f16_gemm=0: cuBLAS.
-bool f16_wide(const uint16_t* X, const uint16_t* W, int64_t T, int64_t N, int64_t K) {
-    static const bool on = basalt::core::exp_flag("f16_gemm", 1) != 0;
-    return on && N > kThinMaxN && f16::supported(X, W, T, N, K) && f16::pays(T, N);
+// Whether an FP16 product runs on the FP16-accumulate kernel (prefill/f16_gemm.hpp).  The thin products stay on theirs, and
+// those under kWideMinN outputs on cuBLAS: too few blocks for the card in a short prompt.  The two round differently, so the
+// choice never looks at T: a token's bits must not depend on the rows beside it.
+constexpr int64_t kWideMinN = 512;
+bool f16_wide(const uint16_t* X, const uint16_t* W, const void* Y, f16::Out out, int64_t T, int64_t N, int64_t K, int64_t ldy) {
+    return N >= kWideMinN && f16::supported(X, W, Y, out, T, N, K, ldy);
 }
 
 // One handle made ahead of time per device, taken by the first Gemm that starts there.
@@ -357,8 +358,10 @@ bool Gemm::prepare_handle(std::string& err) {
     // The prompt path's kernel files, and cuBLAS's products at the prompt's shapes, now, on zeroed memory of its own:
     // each loads its kernels on the first launch (milliseconds to tens of milliseconds each, cuBLAS's heuristics too),
     // which would otherwise stall the first prompt.  The thin products (N <= 256) are our own kernel; cuBLAS keeps the
-    // FP16 native projections and the PLE block's key and value products (BF16, at the chunk sizes of the list below).
+    // FP16 native projections (below sm_90 the wide ones run on f16_gemm) and the PLE block's key and value products (BF16,
+    // at the chunk sizes of the list below).
     warm_prompt_kernels();
+    f16::warm();
     {
         cudaFuncAttributes fa;
         (void) cudaFuncGetAttributes(&fa, thin_kernel<false>);
@@ -556,7 +559,7 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
         thin(type == CUDA_R_16F, X, W, Y, T, N, K, ldy, beta, (cudaStream_t) stream_);
         return;
     }
-    if (type == CUDA_R_16F && beta == 0.0f && f16_wide(X, W, T, N, K)) {
+    if (type == CUDA_R_16F && beta == 0.0f && f16_wide(X, W, Y, f16::Out::FP32, T, N, K, ldy)) {
         f16::gemm(X, W, Y, f16::Out::FP32, T, N, K, ldy, stream_);
         return;
     }
@@ -666,9 +669,10 @@ const uint16_t* Gemm::bf16_rows(const uint16_t* W, int64_t N, int64_t K) {
 }
 
 bool Gemm::f16_copy(const uint16_t* W, int64_t N, int64_t K) {
-    static const bool on = basalt::core::exp_flag("f16_gemm", 1) != 0 && basalt::core::exp_flag("f16_hc", 1) != 0;
+    static const bool on = basalt::core::exp_flag("f16_hc", 1) != 0;
     basalt::kernels::Hc8View v;
-    return on && f16::supported(nullptr, nullptr, 1, 2, 64) && basalt::kernels::hc8_view(W, v) && v.owned && v.rows == N && v.cols == K;
+    return on && f16::supported(nullptr, nullptr, nullptr, f16::Out::FP32, 1, N, K, N) && basalt::kernels::hc8_view(W, v) && v.owned &&
+           v.rows == N && v.cols == K;
 }
 
 const uint16_t* Gemm::f16_rows(const uint16_t* W, int64_t N, int64_t K) {
@@ -834,7 +838,7 @@ void Gemm::native_bf16(const uint16_t* X, int ggml_type, const void* W_blocks, u
     for (int64_t r0 = 0; r0 < N; r0 += rows) {
         const int64_t n = std::min<int64_t>(rows, N - r0);
         basalt::kernels::dequant_f16(ggml_type, W_blocks, r0, n, K, scratch_, stream_);
-        if (f16_wide(X, scratch_, T, n, K)) {   // the BF16 rows leave the product itself, all tokens in one launch
+        if (f16_wide(X, scratch_, Y + r0, f16::Out::BF16, T, n, K, ldy)) {   // the BF16 rows leave the product itself, all tokens in one launch
             f16::gemm(X, scratch_, Y + r0, f16::Out::BF16, T, n, K, ldy, stream_);
             continue;
         }

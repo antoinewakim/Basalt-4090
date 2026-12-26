@@ -1,8 +1,9 @@
 // tests/cuda/f16_gemm_test.cu - prefill/f16_gemm.hpp against a double-precision product: its error next to the BF16 rounding
-// its rows leave with and to the FP32-accumulate form's, the same bits at every launch width, the FP32 rerun of a block whose
-// FP16 partials overflow, rows past N and tokens past T left alone.  --bench: against cuBLAS at the prompt path's shapes.
+// its rows leave with and to the FP32-accumulate form's, the same bits at every launch width, the FP32 sums of a
+// value whose FP16 partials overflow, rows past N and tokens past T left alone.  --bench: against cuBLAS at the prompt path's shapes.
 #include "basalt/prefill/f16_gemm.hpp"
 
+#include <algorithm>
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -24,8 +25,8 @@ template <class T> T* dev(size_t n) {
 uint16_t h(float f) { return __half_as_ushort(__float2half_rn(std::fmin(std::fmax(f, -60000.0f), 60000.0f))); }   // finite
 float f(uint16_t v) { return __half2float(__ushort_as_half(v)); }
 
-struct Err { double rms = 0, max = 0; };
-// the error relative to the RMS of the row's exact values
+struct Err { double rms = 0, max = 0, abs = 0; };
+// the error relative to the RMS of the row's exact values; `abs`: the largest as it is
 Err error_of(const std::vector<float>& y, const std::vector<double>& ref, int T, int N) {
     Err e;
     for (int t = 0; t < T; ++t) {
@@ -36,6 +37,7 @@ Err error_of(const std::vector<float>& y, const std::vector<double>& ref, int T,
             const double d = (y[t * N + n] - ref[t * N + n]) / s;
             d2 += d * d;
             e.max = std::max(e.max, std::fabs(d));
+            e.abs = std::max(e.abs, std::fabs(y[t * N + n] - ref[t * N + n]));
         }
         e.rms += d2 / N;
     }
@@ -48,7 +50,7 @@ bool accuracy(int T, int N, int K, float outlier, const char* what) {
     std::normal_distribution<float> g;
     std::vector<uint16_t> X((size_t) T * K), W((size_t) N * K);
     for (int t = 0; t < T; ++t)
-        for (int k = 0; k < K; ++k) X[(size_t) t * K + k] = h(g(rng) * (k % 977 == 5 ? outlier : 1.0f));
+        for (int k = 0; k < K; ++k) X[(size_t) t * K + k] = h(g(rng) * (k % 977 == 5 && (outlier <= 1000 || t == 3 || t == T - 2) ? outlier : 1.0f));   // past the range: two tokens
     for (int n = 0; n < N; ++n)
         for (int k = 0; k < K; ++k) W[(size_t) n * K + k] = h(g(rng) * 0.03f * (outlier > 1000 && k % 977 == 5 ? 100.0f : 1.0f));
     std::vector<double> ref((size_t) T * N);
@@ -81,6 +83,15 @@ bool accuracy(int T, int N, int K, float outlier, const char* what) {
     };
     const std::vector<float> fast = run(false, 0, T), slow = run(true, 0, T);
     const Err ef = error_of(fast, ref, T, N), es = error_of(slow, ref, T, N);
+    cublasHandle_t hd;   // the product it replaces
+    cublasCreate(&hd);
+    const float one = 1, zero = 0;
+    std::vector<float> was(ref.size());
+    if (cublasGemmEx(hd, CUBLAS_OP_T, CUBLAS_OP_N, N, T, K, &one, dw, CUDA_R_16F, K, dx, CUDA_R_16F, K, &zero, dy, CUDA_R_32F, N,
+                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS) { std::printf("cuBLAS failed\n"); std::exit(1); }
+    cudaMemcpy(was.data(), dy, was.size() * 4, cudaMemcpyDeviceToHost);
+    cublasDestroy(hd);
+    const Err ew = error_of(was, ref, T, N), ed = error_of(fast, std::vector<double>(was.begin(), was.end()), T, N);
     std::vector<float> rounded(ref.size());
     for (size_t i = 0; i < ref.size(); ++i) rounded[i] = __bfloat162float(__float2bfloat16_rn((float) ref[i]));
     const Err eb = error_of(rounded, ref, T, N);
@@ -94,14 +105,55 @@ bool accuracy(int T, int N, int K, float outlier, const char* what) {
         if (t0 + n > T) continue;
         const std::vector<float> part = run(false, t0, n);
         if (std::memcmp(part.data(), &fast[(size_t) t0 * N], part.size() * 4) != 0) {
-            // a block that reran with FP32 sums is shared by its tokens: only finite-partial inputs are width free
-            if (outlier < 1000) { std::printf("%s: the bits depend on the launch (%d + %d)\n", what, t0, n); ok = false; }
+            std::printf("%s: the bits depend on the launch (%d + %d)\n", what, t0, n);
+            ok = false;
         }
+    }
+    if (outlier > 1000) {   // the tokens beside the two keep the bits they have without them
+        double top = 0;
+        for (int n = 0; n < N; ++n) top = std::max(top, std::fabs(ref[3 * (size_t) N + n]));
+        if (!(top > 65504)) { std::printf("%s: no sum leaves the range\n", what); ok = false; }
+        std::vector<uint16_t> calm = X;
+        for (int t : {3, T - 2}) std::copy_n(X.begin(), K, calm.begin() + (size_t) t * K);
+        cudaMemcpy(dx, calm.data(), calm.size() * 2, cudaMemcpyHostToDevice);
+        const std::vector<float> beside = run(false, 0, T);
+        for (int t = 0; t < T; ++t)
+            if (t != 3 && t != T - 2 && std::memcmp(&beside[(size_t) t * N], &fast[(size_t) t * N], N * 4) != 0) {
+                std::printf("%s: token %d takes other bits beside a token past the range\n", what, t);
+                ok = false;
+            }
     }
     std::printf("%-22s T %4d N %5d K %5d  rms error %.2e (FP32 sums %.2e, BF16 rounding %.2e)  max %.2e (%.2e, %.2e)\n", what, T, N,
                 K, ef.rms, es.rms, eb.rms, ef.max, es.max, eb.max);
+    std::printf("%-22s   cuBLAS rms error %.2e max %.2e; the two apart: max %.2e; largest as they are: here %.2e, cuBLAS %.2e, apart %.2e\n", "",
+                ew.rms, ew.max, ed.max, ef.abs, ew.abs, ed.abs);
     if (!(ef.rms < 0.5 * eb.rms)) { std::printf("%s: FAILED, the sums' error is not under half the rounding's\n", what); ok = false; }
     for (void* p : {(void*) dx, (void*) dw, (void*) dy, (void*) db}) cudaFree(p);
+    return ok;
+}
+
+// A launch wide enough for the 256-token tiles against narrow ones (128): the same bits, two tokens past FP16's range.
+bool wide_tiles(int T, int N, int K) {
+    std::mt19937 rng(3);
+    std::normal_distribution<float> g;
+    std::vector<uint16_t> X((size_t) T * K), W((size_t) N * K);
+    for (auto& v : X) v = h(g(rng));
+    for (auto& v : W) v = h(g(rng) * 0.03f);
+    for (int t : {70, T - 9}) for (int k = 0; k < 64; ++k) X[(size_t) t * K + k] = h(60000);
+    for (int n = 0; n < N; ++n) W[(size_t) n * K + 7] = h(3);
+    uint16_t *dx = dev<uint16_t>(X.size()), *dw = dev<uint16_t>(W.size());
+    float *dy = dev<float>((size_t) T * N), *dp = dev<float>((size_t) T * N);
+    cudaMemcpy(dx, X.data(), X.size() * 2, cudaMemcpyHostToDevice);
+    cudaMemcpy(dw, W.data(), W.size() * 2, cudaMemcpyHostToDevice);
+    f16::gemm(dx, dw, dy, f16::Out::FP32, T, N, K, N, nullptr);
+    for (int t0 = 0; t0 < T; t0 += 61) f16::gemm(dx + (size_t) t0 * K, dw, dp + (size_t) t0 * N, f16::Out::FP32, std::min(61, T - t0), N, K, N, nullptr);
+    std::vector<float> a((size_t) T * N), b(a.size());
+    cudaMemcpy(a.data(), dy, a.size() * 4, cudaMemcpyDeviceToHost);
+    cudaMemcpy(b.data(), dp, b.size() * 4, cudaMemcpyDeviceToHost);
+    bool ok = std::memcmp(a.data(), b.data(), a.size() * 4) == 0;
+    for (float v : a) ok = ok && std::isfinite(v);
+    std::printf("wide launch            T %4d N %5d K %5d  %s\n", T, N, K, ok ? "the bits of narrow ones" : "FAILED: other bits than narrow ones, or not finite");
+    for (void* p : {(void*) dx, (void*) dw, (void*) dy, (void*) dp}) cudaFree(p);
     return ok;
 }
 
@@ -142,13 +194,14 @@ void bench(int T, int N, int K) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (!f16::supported((const uint16_t*) 16, (const uint16_t*) 16, 16, 128, 2560)) { std::printf("SKIPPED: not built for this card\n"); return 77; }
+    if (!f16::supported((const uint16_t*) 16, (const uint16_t*) 16, (const void*) 16, f16::Out::FP32, 16, 128, 2560, 128)) { std::printf("SKIPPED: not built for this card\n"); return 77; }
     bool ok = accuracy(300, 384, 2560, 1, "plain");
     ok = accuracy(130, 256, 6144, 1, "long K") && ok;
     ok = accuracy(257, 126, 2560, 40, "outlier columns") && ok;
-    ok = accuracy(64, 128, 2560, 30000, "past FP16's range") && ok;
+    ok = accuracy(64, 126, 2560, 30000, "past FP16's range") && ok;
+    ok = wide_tiles(4096, 2560, 2560) && ok;
     if (argc > 1 && !std::strcmp(argv[1], "--bench"))
-        for (int T : {64, 256, 512, 1024, 2048, 4096, 16384}) { bench(T, 10240, 2560); bench(T, 6144, 2560); bench(T, 2560, 6144); bench(T, 320, 10240); }
+        for (int T : {64, 256, 512, 1024, 2048, 4096, 16384}) { bench(T, 10240, 2560); bench(T, 6144, 2560); bench(T, 2560, 6144); }
     std::printf(ok ? "f16_gemm_test: PASSED\n" : "f16_gemm_test: FAILED\n");
     return ok ? 0 : 1;
 }

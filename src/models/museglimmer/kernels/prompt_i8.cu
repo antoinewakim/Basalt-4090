@@ -5,6 +5,7 @@
 #include "basalt/kernels/silu.cuh"
 #include "basalt/log.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/prefill/i8_rows.cuh"
 
 #include <cuda_bf16.h>
 #include <cuda_fp8.h>
@@ -14,28 +15,14 @@
 
 namespace basalt::models::museglimmer {
 
+namespace i8 = basalt::prefill::i8;
+
 namespace {
 void ck(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e == cudaSuccess) return;
     basalt::log::error("basalt museglimmer", "%s: %s", what, cudaGetErrorString(e));
     std::exit(1);
-}
-
-__device__ __forceinline__ float block_max(float m, float* sh) {   // the largest of the block's values (256 threads)
-#pragma unroll
-    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    if (lane == 0) sh[warp] = m;
-    __syncthreads();
-    if (warp == 0) {
-        m = lane < (int) (blockDim.x >> 5) ? sh[lane] : 0.f;
-#pragma unroll
-        for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-        if (lane == 0) sh[0] = m;
-    }
-    __syncthreads();
-    return sh[0];
 }
 
 // twice an E2M1 magnitude (0, .5, 1, 1.5, 2, 3, 4, 6), a nibble a code
@@ -47,7 +34,7 @@ __device__ __forceinline__ float e2m1x2(unsigned c) {
 // one block a row, a thread a group of 16 values
 __global__ void __launch_bounds__(256) planes_to_i8_kernel(const uint8_t* __restrict__ w, const float* __restrict__ ts, int64_t rows,
                                                            int64_t K, int8_t* __restrict__ codes, float* __restrict__ scales) {
-    __shared__ float sh[32];
+    __shared__ float red[8];
     const int64_t r = blockIdx.x;
     const int ng = (int) (K / 16);
     const uint8_t* const row = w + r * (K / 2);
@@ -61,8 +48,8 @@ __global__ void __launch_bounds__(256) planes_to_i8_kernel(const uint8_t* __rest
         for (int j = 0; j < 8; ++j) top = max(top, max((c.x >> (4 * j)) & 7u, (c.y >> (4 * j)) & 7u));
         m = fmaxf(m, e2m1x2(top) * scale_of(g));
     }
-    m = block_max(m, sh);
-    const float inv = m > 0.f ? 127.f / m : 0.f;
+    m = i8::block_amax<256>(m, red);
+    const float inv = i8::row_inv(m);
     for (int g = threadIdx.x; g < ng; g += blockDim.x) {
         const uint2 c = *reinterpret_cast<const uint2*>(row + g * 8);
         const float f = scale_of(g) * inv;
@@ -82,7 +69,7 @@ __global__ void __launch_bounds__(256) planes_to_i8_kernel(const uint8_t* __rest
 
 __global__ void __launch_bounds__(256) swiglu_i8_kernel(const __nv_bfloat16* __restrict__ g, const __nv_bfloat16* __restrict__ u,
                                                         int8_t* __restrict__ codes, float* __restrict__ scales, int64_t width) {
-    __shared__ float sh[32];
+    __shared__ float red[8];
     const int64_t r = blockIdx.x;
     const auto at = [&](int64_t i) -> float2 {
         const float2 gv = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(g + r * width + i));
@@ -94,14 +81,13 @@ __global__ void __launch_bounds__(256) swiglu_i8_kernel(const __nv_bfloat16* __r
         const float2 v = at(i);
         m = fmaxf(m, fmaxf(fabsf(v.x), fabsf(v.y)));
     }
-    m = block_max(m, sh);
-    const float inv = m > 0.f ? 127.f / m : 0.f;
+    m = i8::block_amax<256>(m, red);
+    const float inv = i8::row_inv(m);
     for (int64_t i = 4 * threadIdx.x; i < width; i += 4 * blockDim.x) {
         const float2 a = at(i), b = at(i + 2);
-        const auto q = [&](float v) { return (uint32_t) min(127, max(-127, __float2int_rn(v * inv))) & 0xffu; };
-        *reinterpret_cast<uint32_t*>(codes + r * width + i) = q(a.x) | q(a.y) << 8 | q(b.x) << 16 | q(b.y) << 24;
+        i8::codes4(codes + r * width + i, a.x, a.y, b.x, b.y, inv);
     }
-    if (threadIdx.x == 0) scales[r] = m / 127.f;
+    if (threadIdx.x == 0) scales[r] = i8::row_scale(m);
 }
 }  // namespace
 
@@ -117,7 +103,7 @@ void planes_to_i8(const void* w, const float* tensor_scale, int64_t rows, int64_
 
 void swiglu_i8(const uint16_t* g, const uint16_t* u, void* plane, int64_t n, int64_t width, void* stream) {
     swiglu_i8_kernel<<<(unsigned) n, 256, 0, (cudaStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(g), reinterpret_cast<const __nv_bfloat16*>(u),
-                                                                      static_cast<int8_t*>(plane), prefill::i8::plane_scales(plane, n, width), width);
+                                                                      static_cast<int8_t*>(plane), i8::plane_scales(plane, n, width), width);
     ck("the gated rows");
 }
 

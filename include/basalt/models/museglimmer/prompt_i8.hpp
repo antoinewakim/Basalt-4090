@@ -1,9 +1,8 @@
 // include/basalt/models/museglimmer/prompt_i8.hpp - a prompt chunk's products on int8 tensor cores (W8A8), for cards without FP4 ones.
 //
-// An RTX 40-series card has no FP4 tensor cores: the NVFP4 products ran there widened to FP16 with FP32 sums, its slowest tensor
-// mode, each weight decoded once for every 64 tokens. Its int8 mode does four times the products a clock. So a chunk decodes each
-// matrix once into int8 rows (a scale a row) in a scratch buffer and runs prefill/i8_gemm.hpp's product, its inputs rounded to
-// int8 rows too (a scale a token).
+// Compute capability 8.x has no FP4 tensor cores, and the NVFP4 product decodes its weights again for every tile of tokens there.
+// A chunk instead decodes each matrix once into int8 rows (a scale a row) in a scratch buffer and runs prefill/i8_gemm.hpp's
+// product, its inputs rounded to int8 rows too (a scale a token).
 #pragma once
 
 #include <cstddef>
