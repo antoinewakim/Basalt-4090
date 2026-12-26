@@ -43,6 +43,7 @@ constexpr size_t LATENCY_RING = 65536;
 constexpr size_t SAVE_ROWS = 8192;         // new rows the row file takes at once,
 constexpr int SAVE_SECONDS = 20;           // and how long fewer of them wait
 constexpr size_t PROMPT_ROWS = 1024;        // rows in one request that make it a prompt's (64 tokens),
+constexpr double REPLY_QUIET_US = 0.25e6;  // how long after rows went to the SSD for a reply the table's part in RAM does not grow
 constexpr double PROMPT_QUIET_US = 1.5e6;  // and how long after one the table's part in RAM does not grow
 constexpr double COLLECT_SPIN_US = 2000;   // how long `collect` spins before it sleeps on the condition variable
 
@@ -191,6 +192,7 @@ struct PleReader::Impl {
 
     TableRam ram;                         // the part of the table in free RAM (`hold_in_ram`)
     std::atomic<bool> reading{false};     // requested pages are queued or in flight: the filling of `ram` waits
+    std::atomic<double> rows_us{-1e18};     // when rows last went to the SSD
     std::atomic<double> prompt_us{-1e18};   // when a prompt's rows were last asked for (PROMPT_ROWS in one request)
 
     // The row file (`set_row_file`): its thread, the only one that touches it, loads it into the cache and then appends the
@@ -637,8 +639,14 @@ bool PleReader::hold_in_ram(const TableRam::Options& opt, std::string& err) {
     Impl& m = *impl_;
     if (m.ram_mode || !m.worker.joinable()) return true;
     TableRam::Options o = opt;
-    // a prompt's rows come first, and so does the rest of its reading: the filling's page faults hold up the driver's own calls
-    o.busy = [&m] { return m.reading.load(std::memory_order_relaxed) || now_us() - m.prompt_us.load(std::memory_order_relaxed) < PROMPT_QUIET_US; };
+    // A prompt's rows come first, and so does the rest of its reading: the filling's page faults hold up the driver's own calls.
+    // So does a reply that reads rows from the SSD: beside the filling a read of one of its steps in ten took 60 ms and more. The
+    // filling takes the time between the replies, at the SSD's full speed.
+    o.busy = [&m] {
+        const double now = now_us();
+        return m.reading.load(std::memory_order_relaxed) || now - m.rows_us.load(std::memory_order_relaxed) < REPLY_QUIET_US ||
+               now - m.prompt_us.load(std::memory_order_relaxed) < PROMPT_QUIET_US;
+    };
     return m.ram.start(m.path, m.table_offset, m.n_rows * (uint64_t) m.row_bytes, o, err);
 }
 
@@ -873,7 +881,10 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
             }
         }
         const bool any = !failed && n_batch > 0;
-        if (any) m.reading.store(true, std::memory_order_relaxed);
+        if (any) {
+            m.reading.store(true, std::memory_order_relaxed);
+            m.rows_us.store(now_us(), std::memory_order_relaxed);
+        }
         if (failed) m.signal_done();
         lk.unlock();
         if (any) {
