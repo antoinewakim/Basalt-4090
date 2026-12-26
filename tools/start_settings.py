@@ -255,6 +255,8 @@ def words(model: str, given: list[str]) -> str:
 
 if __name__ == "__main__":
     if sys.argv[1] == "--choose":
+        for stream in (sys.stdin, sys.stderr):
+            stream.reconfigure(errors="replace")    # a letter the console cannot show or send
         got = choose()
         if got:
             sys.stdout.buffer.write(for_batch("|".join(got)) + b"\r\n")
