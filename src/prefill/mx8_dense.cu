@@ -18,6 +18,8 @@
 // reads it.
 //
 // The ldmatrix, mbarrier and TMA primitives are fp8_tma/common.cuh's.
+//
+// Below compute capability 10.0 the same products run on the int8 tensor cores (mx8_dense_ada.cuh), but for the paired layout.
 #include "basalt/prefill/mx8_dense.hpp"
 
 #include "basalt/kernels/fp8_tma/common.cuh"
@@ -494,9 +496,16 @@ int l2_bytes() {
 }
 
 }  // namespace
+}  // namespace basalt::prefill::mxfp8
+
+#if BASALT_CUDA_CC < 100
+#include "mx8_dense_ada.cuh"
+#endif
+
+namespace basalt::prefill::mxfp8 {
 
 bool dense_fits(int64_t cols, const DenseOut* outs, int n) {
-#if BASALT_CUDA_CC < 100
+#if BASALT_CUDA_CC < 89
     return false;
 #endif
     if (n < 1 || n > kDenseMaxOut || cols <= 0 || cols % 512 != 0) return false;   // the row pitch a multiple of 16 bytes
@@ -525,7 +534,7 @@ bool dense_paired_fits(int64_t cols, const DenseOut& o) {
 }
 
 bool dense_relu2_fits(int64_t cols, const void* w, int64_t rows, const void* out_mxfp8) {
-#if BASALT_CUDA_CC < 100
+#if BASALT_CUDA_CC < 89
     return false;
 #endif
     return cols > 0 && cols % 512 == 0 && rows > 0 && rows % 128 == 0 && ((uintptr_t) w & 15) == 0 &&
@@ -618,7 +627,12 @@ void dense(const DenseOut* outs, int n, int64_t cols, const void* act, int64_t t
                            (long long) tokens);
         std::exit(1);
     }
+#if BASALT_CUDA_CC < 100
+    if (bf16) ada::launch<ada::Out::BF16>(outs, n, cols, act, tokens, 0.0f, nullptr, stream);
+    else ada::launch<ada::Out::F32>(outs, n, cols, act, tokens, 0.0f, nullptr, stream);
+#else
     launch<Tile, false, false>(outs, n, cols, act, tokens, bf16, 0.0f, nullptr, stream);
+#endif
 }
 
 void dense_paired(const DenseOut& out, int64_t cols, const void* act, int64_t tokens, bool bf16, void* stream) {
@@ -642,7 +656,11 @@ void dense_relu2_mxfp8(const void* w, int64_t rows, int64_t cols, const void* ac
     }
     const DenseOut out = {w, rows, out_mxfp8, rows};
     uint8_t* scales = static_cast<uint8_t*>(out_mxfp8) + scale_off(tokens, rows);
+#if BASALT_CUDA_CC < 100
+    ada::launch<ada::Out::Relu2>(&out, 1, cols, act, tokens, cap, scales, stream);
+#else
     launch<Tile, true, false>(&out, 1, cols, act, tokens, false, cap, scales, stream);
+#endif
 }
 
 }  // namespace basalt::prefill::mxfp8

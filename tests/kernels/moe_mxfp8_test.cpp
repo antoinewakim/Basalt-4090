@@ -33,15 +33,21 @@ double e4m3_d(uint8_t b) {
     double v = e == 0 ? std::ldexp((double) m, -9) : std::ldexp(1.0 + (double) m * 0.125, e - 7);
     return (b & 0x80) ? -v : v;
 }
-// The MXFP4 product's error is taken against the sum it should have. Below sm_100 each 32 inputs sum in FP16, whose error
-// follows the size of the terms, so there it is taken against the sum of their magnitudes.
+// Below sm_100 the products run on the int8 tensor cores (src/prefill/mx_i8.cuh): the planes hold int8 codes, and an MXFP8 weight's
+// value is rounded once to an int8 one. The references take both, so what is left is the products' own error.
 #if BASALT_CUDA_CC >= 100
+double act_d(uint8_t b) { return e4m3_d(b); }
+double w8_d(uint8_t b) { return e4m3_d(b); }
+constexpr float kCodeMax = 448.0f;
+uint8_t code_of(float v) { return (uint8_t) __nv_cvt_float_to_fp8(v, __NV_SATFINITE, __NV_E4M3); }
+#else
+double act_d(uint8_t b) { return (double) (int8_t) b; }
+double w8_d(uint8_t b) { return std::nearbyint(e4m3_d(b) * 0.283447265625) / 0.283447265625; }
+constexpr float kCodeMax = 127.0f;
+uint8_t code_of(float v) { return (uint8_t) (int8_t) std::nearbyint(v); }
+#endif
 constexpr double kW4Tol = 2e-5;
 double w4_rel(double err, double sum, double) { return err / std::max(1.0, std::abs(sum)); }
-#else
-constexpr double kW4Tol = 5e-4;   // two rounded FP16 sums can reach about 1e-3 at worst; 2.3e-4 seen here
-double w4_rel(double err, double, double mag) { return err / std::max(1e-30, mag); }
-#endif
 double ue8m0_d(uint8_t u) {
     if (u == 255) return 0.0;
     return std::ldexp(1.0, (int) u - 127);
@@ -157,7 +163,7 @@ int mxfp4_section(int C) {
                     double part = 0.0, amag = 0.0;
                     for (int k = 0; k < 32; ++k) {
                         const unsigned c = k < 16 ? wb[b].qs[k] & 15 : wb[b].qs[k - 16] >> 4;
-                        const double t = e4m3_d(ha[(size_t) hids[i] * C + b * 32 + k]) * e2m1_d(c);
+                        const double t = act_d(ha[(size_t) hids[i] * C + b * 32 + k]) * e2m1_d(c);
                         part += t;
                         amag += std::abs(t);
                     }
@@ -222,7 +228,7 @@ int mxfp4_section(int C) {
             float inv = 0.0f;
             if (amax > 0.0f) {
                 uint32_t bits;
-                const float ratio = amax * (1.0f / 448.0f);
+                const float ratio = amax * (1.0f / kCodeMax);
                 std::memcpy(&bits, &ratio, 4);
                 int e = (int) ((bits >> 23) & 0xFFu) - 127 + ((bits & 0x7FFFFFu) != 0u ? 1 : 0);
                 e = std::max(-127, std::min(127, e));
@@ -235,7 +241,7 @@ int mxfp4_section(int C) {
                 continue;
             }
             for (int k = 0; k < 32; ++k) {
-                const uint8_t want = (uint8_t) __nv_cvt_float_to_fp8(v[k] * inv, __NV_SATFINITE, __NV_E4M3);
+                const uint8_t want = code_of(v[k] * inv);
                 const uint8_t got = hh[(size_t) i * R + b * 32 + k];
                 if (got != want) (std::abs((int) got - (int) want) == 1 ? code_off : code_far)++;
             }
@@ -271,7 +277,7 @@ int mxfp4_section(int C) {
                     double part = 0.0, amag = 0.0;
                     for (int k = 0; k < 32; ++k) {
                         const unsigned c = k < 16 ? wb[b].qs[k] & 15 : wb[b].qs[k - 16] >> 4;
-                        const double t = e4m3_d(han[(size_t) i * C + b * 32 + k]) * e2m1_d(c);
+                        const double t = act_d(han[(size_t) i * C + b * 32 + k]) * e2m1_d(c);
                         part += t;
                         amag += std::abs(t);
                     }
@@ -404,7 +410,7 @@ bool resident_down() {
                 double part = 0.0, amag = 0.0;
                 for (int k = 0; k < 32; ++k) {
                     const unsigned code = k < 16 ? block.qs[k] & 15 : block.qs[k - 16] >> 4;
-                    const double t = e4m3_d(a[i * C + b * 32 + k]) * e2m1_d(code);
+                    const double t = act_d(a[i * C + b * 32 + k]) * e2m1_d(code);
                     part += t;
                     amag += std::abs(t);
                 }
@@ -753,7 +759,7 @@ int main(int argc, char** argv) {
                 double d_w = ue8m0_d(wb[b].d[sb]);
                 double part = 0.0, part_mag = 0.0;
                 for (int k = 0; k < 32; ++k) {
-                    const double t = e4m3_d(ac[b * 128 + sb * 32 + k]) * e4m3_d(wb[b].qs[sb * 32 + k]);
+                    const double t = act_d(ac[b * 128 + sb * 32 + k]) * w8_d(wb[b].qs[sb * 32 + k]);
                     part += t;
                     part_mag += std::fabs(t);
                 }
@@ -904,13 +910,6 @@ int main(int argc, char** argv) {
     }
 #if BASALT_CUDA_CC < 100
     std::printf("moe_mxfp8 outputs hash: %016llx\n", (unsigned long long) g_hash);
-#if BASALT_CUDA_CC == 89 && CUDART_VERSION == 13040   // another architecture or compiler may round differently
-    constexpr uint64_t kFrozen = 0x368f1159f323cecbull;   // the FP16 sums
-    if (g_hash != kFrozen) {
-        std::printf("FAIL outputs moved from the frozen bits %016llx\n", (unsigned long long) kFrozen);
-        return 1;
-    }
-#endif
 #endif
     mxfp4_bench();
     colmajor_bench();
