@@ -215,7 +215,8 @@ def config_text(model: str, values: dict) -> str:
         "    }",
         "  ],",
         '  "server": {',
-        '    "port": 8080   // the page: http://127.0.0.1:8080',
+        '    "port": 8080,  // the page: http://127.0.0.1:8080',
+        '    "open": true   // open the page when the model is ready',
         "  }",
         "}", ""])
 
@@ -244,14 +245,24 @@ def config_file(model: Path) -> Path:
     return file
 
 
+def opens(file: Path) -> bool:
+    """Whether a settings file says itself if the page opens (one from before it did does not)."""
+    try:
+        return "open" in (read_config(str(file)).get("server") or {})
+    except (ValueError, TypeError, AttributeError):
+        return True                                     # the server names what is wrong in it
+
+
 def words(model: str, given: list[str]) -> str:
+    """The settings' words, and --open where nothing says whether the page opens in the browser once the model is ready."""
     path = Path(os.path.abspath(model))
     if not any(g.split("=")[0] in ("--alias", "--model", "--config") for g in given):
         try:
-            return f'--config "{config_file(path).relative_to(ROOT)}"'
+            file = config_file(path)
+            return f'--config "{file.relative_to(ROOT)}"' + ("" if opens(file) else " --open")
         except OSError as e:
             print(f"No settings file for this model ({e.strerror or e}): it starts with the automatic settings.", file=sys.stderr)
-    return " ".join(f"--{k} {v}" for k, v in settings(str(path)).items())
+    return " ".join([*(f"--{k} {v}" for k, v in settings(str(path)).items()), "--open"])
 
 
 if __name__ == "__main__":

@@ -57,6 +57,16 @@ class StartSettings(unittest.TestCase):
         self.words()
         self.assertEqual(self.file.read_bytes(), mine)
 
+    def test_the_page_opens_unless_the_file_says_no(self):
+        self.assertNotIn("--open", self.words())
+        (a, *_), = model_settings(build_parser(), ["--config", str(self.file)])
+        self.assertIs(a.open, True)
+        text = self.file.read_text(encoding="utf-8")
+        self.file.write_text(text.replace('"open": true', '"open": false'), encoding="utf-8")
+        self.assertNotIn("--open", self.words())
+        self.file.write_text("".join(line for line in text.replace("8080, ", "8080  ").splitlines(True) if '"open"' not in line), encoding="utf-8")
+        self.assertTrue(self.words().endswith('.json" --open'), "a file from before the page opened by itself")
+
     def test_a_moved_model_changes_its_path_alone(self):
         self.words()
         before = self.file.read_text(encoding="utf-8").replace("131072", "65536")
@@ -82,7 +92,7 @@ class StartSettings(unittest.TestCase):
         self.assertEqual(self.file.read_text(encoding="utf-8"), '{ "version": 2, "models": [ }')
 
     def test_flags_where_there_can_be_no_file(self):
-        flags = "--max-context 131072 --kv int8 --vision dynamic"
+        flags = "--max-context 131072 --kv int8 --vision dynamic --open"
         self.assertEqual(self.words("--alias", "me"), flags)
         self.assertEqual(self.words("--alias=me"), flags)
         self.assertFalse(self.file.exists())

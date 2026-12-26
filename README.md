@@ -119,7 +119,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
 3. **Double-click `start-basalt.bat`** and pick the model. The first start installs the Python packages (about 100 MB). Models in the
    `models` folder beside it are found; otherwise it asks once where yours are. You can also drop a `.basalt` file on it.
 
-When it says `loaded`, open <http://127.0.0.1:8080>. Programs connect to `http://127.0.0.1:8080/v1`. Close the window to stop it.
+When the model is ready, the page <http://127.0.0.1:8080> opens in your browser. Programs connect to `http://127.0.0.1:8080/v1`. Close the window to stop it.
 
 ### Settings
 

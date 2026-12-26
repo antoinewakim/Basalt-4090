@@ -3,7 +3,7 @@ rem start-basalt.bat                      a menu of the models in models\, or in
 rem start-basalt.bat MODEL.basalt [...]    this model file; dropping one on this file does the same
 rem start-basalt.bat --config FILE [...]   a config file
 rem Each model has its settings in a file, settings\MODEL.json: tools\start_settings.py makes it at the first start (a long context, the
-rem 8-bit KV cache, pictures), and the cogwheel on Basalt's page changes it. Anything after the model goes to "basalt serve" (--port 8081,
+rem 8-bit KV cache, pictures; the page opens in the browser), and the cogwheel on Basalt's page changes it. Anything after the model goes to "basalt serve" (--port 8081,
 rem say) and wins over the file. The very first start makes the Python environment in .venv.
 setlocal
 title Basalt-4090
@@ -91,7 +91,7 @@ set "SETTINGS="
 for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py "%MODEL%"%REST%`) do set "SETTINGS=%%s"
 echo Starting %MODEL%
 echo with %SETTINGS%%REST%
-echo Wait for "loaded", then open http://127.0.0.1:8080 . Stop with Ctrl+C.
+echo The page opens in your browser when the model is ready. Stop with Ctrl+C.
 if "%SETTINGS:~0,8%"=="--config" goto :with_file
 bin\basalt.exe serve --model "%MODEL%" %SETTINGS%%REST%
 goto :ended
