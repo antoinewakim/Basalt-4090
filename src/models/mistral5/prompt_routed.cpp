@@ -9,6 +9,7 @@
 #include "models/mistral5/experts.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <future>
 #include <stdexcept>
 #include <vector>
@@ -23,14 +24,21 @@ bool PromptPath::routed_read(int rows) const {
     return mxfp4_card_ && !no_routed_ && staging_ && rows <= kRoutedOnlyRows && pass_slots() == 1;
 }
 
-// The buffers of routed-only reads, at the first one. False: no room for them, and such reads go on staging every expert.
-bool PromptPath::routed_buffers() {
-    if (!cnt_.empty()) return true;
+// The buffers of a routed-only read of `rows` rows, kept for the ones after it. False: no room for them, and such reads go on
+// staging every expert.
+bool PromptPath::routed_buffers(int rows) {
+    if (rows <= ro_rows_) return true;
     const Geometry& g = m_.geo();
-    const size_t R = kRoutedOnlyRows;
+    const size_t R = rows <= kRoutedOnlyRows / 4 ? kRoutedOnlyRows / 4 : kRoutedOnlyRows;
+    for (void* p : {(void*) ids_h_, (void*) lat_h_, (void*) cpu_out_, (void*) cpu_dst_})
+        if (p) cudaFreeHost(p);
+    if (ids_d_) cudaFree(ids_d_);
+    platform::free_aligned(acts_);
+    ids_h_ = ids_d_ = cpu_dst_ = nullptr, lat_h_ = cpu_out_ = nullptr, acts_ = nullptr, ro_rows_ = 0;
     if (cudaHostAlloc((void**) &ids_h_, R * g.n_used * 4, cudaHostAllocDefault) != cudaSuccess ||
         cudaHostAlloc((void**) &lat_h_, R * g.n_latent * 4, cudaHostAllocDefault) != cudaSuccess ||
-        cudaHostAlloc((void**) &cpu_out_, (size_t) g.n_expert * kCpuRows * g.n_latent * 4, cudaHostAllocDefault) != cudaSuccess ||
+        cudaHostAlloc((void**) &cpu_out_, (size_t) kCpuPairs * g.n_latent * 4, cudaHostAllocDefault) != cudaSuccess ||
+        cudaHostAlloc((void**) &cpu_dst_, (size_t) kCpuPairs * 4, cudaHostAllocDefault) != cudaSuccess ||
         cudaMalloc((void**) &ids_d_, R * g.n_used * 4) != cudaSuccess ||
         !(acts_ = (uint8_t*) platform::alloc_aligned(R * bk::cpu::kNativeActBytes, 64))) {
         cudaGetLastError();
@@ -39,10 +47,10 @@ bool PromptPath::routed_buffers() {
         return false;
     }
     job_of_.assign((size_t) g.n_expert, -1);
-    cpu_dst_.assign(R * g.n_used, 0);
     quant_.assign(R, 0);
     jobs_.reserve((size_t) g.n_expert);
     cnt_.assign((size_t) g.n_expert, 0);
+    ro_rows_ = (int) R;
     return true;
 }
 
@@ -65,8 +73,10 @@ void PromptPath::routed_end() {
     routed_only_ = false;
     const double n = (double) std::max<uint64_t>(ro_layers_, 1);
     if (++ro_reads_ <= 5 || ro_reads_ % 100 == 0)
-        basalt::log::info("basalt mistral5", "routed read %llu: %.1f experts a layer copied in, %.1f computed by the CPU (%.1f pairs)",
-                          (unsigned long long) ro_reads_, (double) ro_copies_ / n, (double) ro_cpu_experts_ / n, (double) ro_cpu_pairs_ / n);
+        basalt::log::info("basalt mistral5", "routed read %llu: %.1f experts a layer copied in, %.1f computed by the CPU (%.1f pairs, %.2f ms)",
+                          (unsigned long long) ro_reads_, (double) ro_copies_ / n, (double) ro_cpu_experts_ / n, (double) ro_cpu_pairs_ / n,
+                          ro_cpu_ms_ / n);
+    ro_cpu_ms_ = 0;
     ro_copies_ = ro_layers_ = ro_cpu_experts_ = ro_cpu_pairs_ = 0;
 }
 
@@ -89,23 +99,43 @@ void PromptPath::routed_experts(int l, const float* lat, const int32_t* ids, int
     std::fill(cnt_.begin(), cnt_.end(), 0);
     for (int i = 0; i < n; ++i)
         if (const int e = ids_h_[i]; e >= 0 && e < NE) ++cnt_[(size_t) e];
-    const auto on_cpu = [&](int e) {
+    // The CPU's experts: the ones that cost it least for what they cost the bus, until both would be done at the same time.
+    by_cost_.clear();
+    double bus = 0;
+    const auto copy_ms = [&](int e) { return ram[(size_t) offk[(size_t) e]].batch ? cost_.copy : cost_.pageable; };
+    const auto pool_ms = [&](int e) { return cost_.scale * (cost_.expert + cost_.pair * cnt_[(size_t) e]); };
+    for (int e = 0; e < NE; ++e) {
         const int k = offk[(size_t) e];
-        return k >= 0 && !ram[(size_t) k].ready && cnt_[(size_t) e] > 0 && cnt_[(size_t) e] <= kCpuRows;
-    };
-    cpu_n_ = 0;
+        if (k < 0 || cnt_[(size_t) e] == 0 || ram[(size_t) k].ready || !ram[(size_t) k].host) continue;
+        by_cost_.push_back(e);
+        bus += copy_ms(e);
+    }
+    std::sort(by_cost_.begin(), by_cost_.end(), [&](int32_t x, int32_t y) {
+        const double cx = pool_ms(x) * copy_ms(y), cy = pool_ms(y) * copy_ms(x);
+        return cx != cy ? cx < cy : x < y;
+    });
+    std::fill(job_of_.begin(), job_of_.end(), -1);
+    double pool_time = 0;
+    int pairs = 0;
     bool share = false;
-    for (int e = 0; e < NE; ++e) share = share || on_cpu(e);
+    for (int32_t e : by_cost_) {
+        if (pool_time + pool_ms(e) > bus - copy_ms(e)) break;
+        if (pairs + cnt_[(size_t) e] > kCpuPairs) continue;
+        pool_time += pool_ms(e), bus -= copy_ms(e), pairs += cnt_[(size_t) e];
+        job_of_[(size_t) e] = NE;   // its job comes with its first pair
+        share = true;
+    }
+    cpu_n_ = 0;
+    cpu_plan_ms_ = pool_time / cost_.scale;
     const int32_t* card_ids = ids;
     if (share) {
         jobs_.clear();
-        std::fill(job_of_.begin(), job_of_.end(), -1);
         std::fill(quant_.begin(), quant_.begin() + rows, 0);
         for (int i = 0; i < n; ++i) {
             const int e = ids_h_[i];
-            if (e < 0 || e >= NE || !on_cpu(e)) continue;
+            if (e < 0 || e >= NE || job_of_[(size_t) e] < 0) continue;
             int& j = job_of_[(size_t) e];
-            if (j < 0) {
+            if (j == NE || jobs_[(size_t) j].nt == bk::cpu::MAXT) {   // its first pair, or its job is full
                 j = (int) jobs_.size();
                 jobs_.emplace_back();
                 jobs_.back().blob = ram[(size_t) offk[(size_t) e]].host;
@@ -119,18 +149,19 @@ void PromptPath::routed_experts(int l, const float* lat, const int32_t* ids, int
             ids_h_[i] = -1;   // the card leaves the pair out
         }
         for (int e = 0; e < NE; ++e)
-            if (job_of_[(size_t) e] >= 0) cnt_[(size_t) e] = 0;
+            if (job_of_[(size_t) e] >= 0) cnt_[(size_t) e] = 0, ++ro_cpu_experts_;
         cudaMemcpyAsync(ids_d_, ids_h_, (size_t) n * 4, cudaMemcpyHostToDevice, st);
         card_ids = ids_d_;
         ro_cpu_pairs_ += (uint64_t) cpu_n_;
-        ro_cpu_experts_ += (uint64_t) jobs_.size();
         const bk::cpu::NativeFmt* f = &tier->fmt(l);
         bk::cpu::ExpertPool* pool = tier->pool();
         cpu_fut_ = std::async(std::launch::async, [this, f, pool, rows, LT] {
+            const auto t0 = std::chrono::steady_clock::now();
             for (int r = 0; r < rows; ++r)
                 if (quant_[(size_t) r])
                     bk::cpu::native_quant_act(*f, lat_h_ + (size_t) r * LT, acts_ + (size_t) r * bk::cpu::kNativeActBytes);
             pool->run_split_multi_native(*f, jobs_.data(), (int) jobs_.size());
+            cpu_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         });
         cpu_pending_ = true;
     }
@@ -174,13 +205,9 @@ void PromptPath::cpu_merge(float* out, cudaStream_t st) {
     if (!cpu_pending_) return;
     cpu_pending_ = false;
     cpu_fut_.get();   // what the pool threw fails the read
-    const int LT = m_.geo().n_latent;
-    for (int j = 0; j < cpu_n_; ++j) {
-        batch_dst_.push_back(out + (size_t) cpu_dst_[(size_t) j] * LT);
-        batch_src_.push_back(cpu_out_ + (size_t) j * LT);
-        batch_len_.push_back((size_t) LT * 4);
-    }
-    flush_copies(cudaMemcpyHostToDevice, st);
+    ro_cpu_ms_ += cpu_ms_;
+    if (cpu_plan_ms_ > 0.5) cost_.scale = std::clamp(0.8 * cost_.scale + 0.2 * cpu_ms_ / cpu_plan_ms_, 0.2, 8.0);
+    scatter_rows(cpu_out_, cpu_dst_, cpu_n_, m_.geo().n_latent, out, st);   // (the buffers wait for it: the next layer synchronizes first)
     cpu_n_ = 0;
 }
 

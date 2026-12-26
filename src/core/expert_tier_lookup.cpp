@@ -790,6 +790,39 @@ void ExpertTier::issue_after(int layer, cudaEvent_t ev) {
     issue(layer, 0, /*after=*/true);
 }
 
+void ExpertTier::trickle() {
+    if (trickle_.empty() || !base_ready()) return;
+    std::vector<std::pair<int32_t, int32_t>> wait;   // no relay slot left for them in this window
+    for (int n = 0; n < s_.trickle && !trickle_.empty();) {
+        const auto [l, e] = trickle_.back();
+        trickle_.pop_back();
+        const int64_t lo = base_lo_[(size_t) l], hi = lo + live_n(l);
+        if (!pinned(l, e) || std::find(owner_.begin() + lo, owner_.begin() + hi, e) != owner_.begin() + hi) continue;   // a promotion was first
+        uint64_t best = 0;
+        const int32_t slot = oldest_slot(l, /*homes_too=*/false, best, blob_bytes_at(l, e));
+        if (slot < 0 || owner_[(size_t) slot] >= 0) continue;   // its layer is full again
+        int r = -1;
+        if (!cuda_pinned(l)) {
+            if (!relay_.on()) continue;
+            if ((r = relay_.take()) < 0) {
+                wait.emplace_back(l, e);
+                if (wait.size() >= 64) break;
+                continue;
+            }
+        }
+        // The slot is empty, so no window reads it: a pinned source goes at once, beside this window's kernels.
+        if (claim(l, e, r < 0 ? blob_of(l, e) : relay_.at(r), copy_stream_, /*homes_too=*/false, /*whole=*/true, /*later=*/r >= 0, r) < 0) {
+            if (r >= 0) relay_.give(r);
+            wait.emplace_back(l, e);
+            break;   // the window's claims are spent
+        }
+        if (r >= 0) relay_.fill(r, blob_of(l, e), blob_bytes_at(l, e));
+        ++n;
+    }
+    for (size_t i = wait.size(); i-- > 0;) trickle_.push_back(wait[i]);
+    (void) cudaStreamQuery(copy_stream_);   // submit them now
+}
+
 void ExpertTier::issue_relayed(cudaEvent_t ev) {
     bool any = false;
     for (const Queued& q : queue_) any = any || q.p.relay >= 0;

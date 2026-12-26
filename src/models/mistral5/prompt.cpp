@@ -73,7 +73,7 @@ PromptPath::~PromptPath() {
         if (e) cudaEventDestroy(e);
     if (io_h_) cudaFreeHost(io_h_);
     cpu_wait();
-    for (void* p : {(void*) ids_h_, (void*) lat_h_, (void*) cpu_out_})
+    for (void* p : {(void*) ids_h_, (void*) lat_h_, (void*) cpu_out_, (void*) cpu_dst_})
         if (p) cudaFreeHost(p);
     if (ids_d_) cudaFree(ids_d_);
     platform::free_aligned(acts_);
@@ -710,7 +710,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, int left, bool& windows, std::
     limit_ = kSlicedChunks;
     fit_ = std::min(fit_, cap_), cap_ = kMaxChunk;   // (a retry's width holds for this read)
     // a routed-only read copies on the session stream: the staging's clear on copy_ comes first
-    routed_only_ = routed_read(std::max(rows, left)) && routed_buffers();
+    routed_only_ = routed_read(std::max(rows, left)) && routed_buffers(std::max(rows, left));
     if (routed_only_ && cudaStreamSynchronize(copy_) != cudaSuccess) {
         free_all();
         err = "cannot clear the prompt's staging";

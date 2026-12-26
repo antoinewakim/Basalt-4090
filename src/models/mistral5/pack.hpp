@@ -107,6 +107,7 @@ constexpr int kVictimHalfLife = 256;
 constexpr int kAdmitMargin = 2;
 constexpr uint64_t kCopiesSlack = 1280ull << 20;   // ExpertTierSpec::copies_slack: 46.3 GiB of experts then need about 50 GiB free, not 53
 constexpr int kRelaySlots = 32;                    // ExpertTierSpec::relay_slots: 102 MiB
+constexpr int kTrickle = 48;                       // ExpertTierSpec::trickle: 153 MiB a window, about 6 ms of the bus
 constexpr int kPinPercent = 75;                    // of a Windows machine's RAM: at 50 a 64 GB one leaves 12 layers pageable
 constexpr float kLayerSlotWeights[29] = {1.412f, 1.412f, 1.412f, 1.265f, 1.353f, 1.294f, 1.0f,   0.971f, 1.088f, 0.824f,
                                          0.882f, 0.824f, 0.912f, 0.853f, 1.0f,   0.735f, 0.971f, 0.794f, 1.059f, 1.0f,

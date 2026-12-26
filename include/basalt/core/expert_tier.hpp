@@ -143,6 +143,10 @@ struct ExpertTierSpec {
     /// Pinned slots (PinnedRelay) the promotions of layers in ordinary RAM go through, for a copies-only tier alone on its card;
     /// 0: those layers keep the copies the start gave them.
     int relay_slots = 0;
+    /// The copies a prompt borrowed come back at most this many a window (trickle) while the answer is being written, instead of all
+    /// before its first token, for a copies-only tier alone on its card; 0: all at once in reclaim. Only the first `trickle_layers`
+    /// layers wait, the ones whose windows look up and issue; the others' copies are back when reclaim returns.
+    int trickle = 0, trickle_layers = 0;
     /// Bytes of each segment the base arena of copies is mapped in, so a prompt or the caches can borrow part of it
     /// (ExpertTier::lend) and the rest keep their experts; 0: one allocation, which only lend_all gives up.
     uint64_t lend_segment = 0;
@@ -354,6 +358,8 @@ public:
     /// a model whose windows read the places from tables of their own, which keep the experts where they were until
     /// the copies land, issues them behind the layer's experts in the next window and lands them (settle) after it.
     void issue_after(int layer, cudaEvent_t ev);
+    /// The next lent copies on their way back (ExpertTierSpec::trickle), queued as promotions are: call it where promote() is.
+    void trickle();
     /// The relayed promotions issue_after left behind, once the relay has their bytes: behind `ev`, a window's last layer done.
     void issue_relayed(cudaEvent_t ev);
     static constexpr int kAllPieces = 1 << 20;
@@ -552,12 +558,15 @@ private:
     /// [layer] the experts a shrink, lend or lend_all took off the card that no restore has put back, the most recently used
     /// first; `recall` adds the owners of slots [lo, lo + n) of `layer` (call before they are cleared).
     std::vector<std::vector<int32_t>> recall_;
+    std::vector<std::pair<int32_t, int32_t>> trickle_;   ///< (layer, expert) still to come back, the last one next (trickle)
+    void trickle_plan(bool ranked_too);
+    void trickle_stop();                                 ///< what is left of them back in recall_
     void recall(int layer, int64_t lo, int64_t n);
     bool recalled() const;
     /// Fills each layer's empty slots with its recall_ experts, then with `ranked_too` the profile's order, and waits for
     /// the copies (a placement the next lookup sees whatever the timing).
     bool restore(bool ranked_too);
-    void restore_enqueue(bool ranked_too);
+    void restore_enqueue(bool ranked_too, int from = 0);   ///< layers `from` on
     bool bulk_place(int layer, int e, uint64_t stamp = 0);   ///< `stamp` 0: the next tick; else the recency the expert starts with
     bool place_with_reloc(int layer, int e, bool allow_base, uint64_t stamp = 0);
     bool rebalance_weighted_base(uint64_t& free_b, uint64_t room, std::string& err);

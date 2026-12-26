@@ -116,11 +116,10 @@ public:
     void hold(bool h) { hold_ = h; }
     // Routed-only staging: a read of at most kRoutedOnlyRows rows copies in only the experts off the card its rows route to,
     // once each layer's routing is known, instead of every expert off the card ahead of it.
-    static constexpr int kRoutedOnlyRows = 2048;
+    static constexpr int kRoutedOnlyRows = 8192;
     /// The CPU's share of a routed-only read, after experts() and before the rows are combined, into `out` (row r * k + slot).
     void cpu_merge(float* out, cudaStream_t st);
-    /// While one lives, a routed-only read's CPU share runs on at most kReadWorkers workers: more slow the copies out of the
-    /// same RAM by more than they gain.
+    /// While one lives, a routed-only read's CPU share runs on at most kReadWorkers workers.
     class ReadWorkers {
     public:
         explicit ReadWorkers(PromptPath& p);
@@ -129,7 +128,7 @@ public:
         ReadWorkers& operator=(const ReadWorkers&) = delete;
 
     private:
-        static constexpr int kReadWorkers = 4;
+        static constexpr int kReadWorkers = 15;
         PromptPath* p_ = nullptr;
         int before_ = 0;
     };
@@ -281,26 +280,36 @@ private:
     std::vector<char> direct_;                       // [second card] its experts go card to card: each card reaches the other
     void flush_copies(cudaMemcpyKind kind, cudaStream_t st);
     // routed-only staging: an expert off the card that at most kCpuRows of the layer's pairs route to is computed by the CPU
-    // pool from its RAM copy; the card leaves those pairs out (negative ids) and cpu_merge() lays their rows in.
-    static constexpr int kCpuRows = basalt::kernels::cpu::MAXT;
+    // pool from its RAM copy; the card leaves those pairs out (negative ids) and cpu_merge() lays their rows in. Which experts go
+    // to the CPU: the ones with the fewest pairs, for as long as the pool is done with them before the bus is with the others.
+    static constexpr int kCpuPairs = 12288;       // a layer's most
+    struct SplitCost {                            // milliseconds
+        double expert = 0.055, pair = 0.010;      // the pool's for an expert and for each of its pairs
+        double copy = 0.145, pageable = 0.40;     // a copy of an expert to the card, from pinned RAM and from the rest
+        double scale = 1.0;                       // the pool's measured time over the two figures above, as it goes
+    } cost_;
+    double cpu_plan_ms_ = 0, cpu_ms_ = 0;         // the batch on its way: its planned time and, once done, its time
     bool routed_only_ = false;                    // in this read
     bool no_routed_ = false;                      // its buffers did not allocate: such reads stage every expert
     void routed_experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
-    bool routed_buffers();
+    bool routed_buffers(int rows);
     bool routed_read(int rows) const;
     void routed_end();
     void cpu_wait();
     std::vector<std::vector<int32_t>> off_k_;     // [moe layer][expert] its index in ram_, -1 when on the card
-    int32_t *ids_h_ = nullptr, *ids_d_ = nullptr; // [kRoutedOnlyRows * n_used] pinned: the choices; device: the card's share
-    float *lat_h_ = nullptr, *cpu_out_ = nullptr; // pinned [kRoutedOnlyRows][n_latent]; [n_expert * kCpuRows][n_latent] the CPU's rows
-    uint8_t* acts_ = nullptr;                     // [kRoutedOnlyRows][kNativeActBytes] the rows' CPU activations
-    std::vector<int32_t> cnt_, job_of_, cpu_dst_;
+    int32_t *ids_h_ = nullptr, *ids_d_ = nullptr; // [ro_rows_ * n_used] pinned: the choices; device: the card's share
+    float *lat_h_ = nullptr, *cpu_out_ = nullptr; // pinned [ro_rows_][n_latent]; [kCpuPairs][n_latent] the CPU's rows
+    int32_t* cpu_dst_ = nullptr;                  // pinned [kCpuPairs] the pair each of them belongs to
+    uint8_t* acts_ = nullptr;                     // [ro_rows_][kNativeActBytes] the rows' CPU activations
+    int ro_rows_ = 0;                             // the longest read these buffers take
+    std::vector<int32_t> cnt_, job_of_, by_cost_;
     std::vector<char> quant_;
     std::vector<basalt::kernels::cpu::ExpertJobMulti> jobs_;
     std::future<void> cpu_fut_;
     bool cpu_pending_ = false;
     int cpu_n_ = 0;
     uint64_t ro_reads_ = 0, ro_copies_ = 0, ro_layers_ = 0, ro_cpu_pairs_ = 0, ro_cpu_experts_ = 0;
+    double ro_cpu_ms_ = 0;
 };
 
 }  // namespace basalt::models::mistral5

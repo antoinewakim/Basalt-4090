@@ -640,6 +640,8 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     if (req.gpus.cards.size() <= 1) {
         s.copies_slack = kCopiesSlack;
         s.relay_slots = (int) core::exp_flag("relay", kRelaySlots);
+        s.trickle = (int) core::exp_flag("trickle", kTrickle);
+        s.trickle_layers = g.n_moe;   // (the drafter's block, the last layer, takes no part in the windows' promotions)
         core::set_wddm_pin_percent(kPinPercent);
     }
     s.sparse_down = true;

@@ -577,7 +577,11 @@ void TierExperts::issue_copies() {
     // the window before's choices, read while this window runs (its own log lands after its kernels, end_window)
     learn_and_issue_ordered(
         p.learn_layers, p.layers_per_event,
-        [&](std::string& err) { return p.learn(err, /*wait_merge=*/true); },
+        [&](std::string& err) {
+            if (!p.learn(err, /*wait_merge=*/true)) return false;
+            p.tier->trickle();
+            return true;
+        },
         [&](int l, int group) { p.tier->issue_after(l, p.done_ev[(size_t) group]); },
         [&](const std::string& err) { p.fail(err); });
     p.tier->issue_relayed(p.done_ev[(size_t) ((p.learn_layers - 1) / p.layers_per_event)]);

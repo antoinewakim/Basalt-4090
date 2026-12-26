@@ -217,11 +217,11 @@ bool ExpertTier::finish_bulk() {
     return ok;
 }
 
-void ExpertTier::restore_enqueue(bool ranked_too) {
+void ExpertTier::restore_enqueue(bool ranked_too, int from) {
     if (recall_.empty()) recall_.resize((size_t) n_layers_);
     if (!base_ready()) return;   // cache_ may have been zeroed on stream 0, off copy_stream_
     const int64_t nb = base_slots();
-    for (int l = 0; l < n_layers_; ++l) {
+    for (int l = from; l < n_layers_; ++l) {
         const int64_t lo = base_lo_[(size_t) l], xlo = nb + (int64_t) l * ext_per_layer_;
         int64_t empty = 0;
         for (int64_t s = lo; s < lo + live_n(l); ++s) empty += owner_[(size_t) s] < 0;
@@ -298,7 +298,53 @@ void ExpertTier::restore_enqueue(bool ranked_too) {
     }
 }
 
+// The same experts restore() would bring back, every layer's first ones first.
+void ExpertTier::trickle_plan(bool ranked_too) {
+    trickle_stop();
+    if (recall_.empty()) recall_.resize((size_t) n_layers_);
+    std::vector<std::vector<int32_t>> want((size_t) n_layers_);
+    std::vector<uint8_t> have((size_t) n_expert_);
+    size_t most = 0;
+    for (int l = 0; l < std::min(s_.trickle_layers, n_layers_); ++l) {
+        std::fill(have.begin(), have.end(), (uint8_t) 0);
+        size_t empty = 0;
+        for (int64_t s = base_lo_[(size_t) l]; s < base_lo_[(size_t) l] + live_n(l); ++s) {
+            const int32_t o = owner_[(size_t) s];
+            if (o < 0) ++empty;
+            else have[(size_t) o] = 1;
+        }
+        std::vector<int32_t>& w = want[(size_t) l];
+        const auto add = [&](int e) {
+            if (w.size() >= empty || !pinned(l, e) || have[(size_t) e]) return;
+            have[(size_t) e] = 1;
+            w.push_back(e);
+        };
+        for (int32_t e : recall_[(size_t) l]) add(e);
+        for (int k = 0; ranked_too && k < n_expert_; ++k) add(ranked(l, k));
+        std::erase_if(recall_[(size_t) l], [&](int32_t e) { return have[(size_t) e] != 0; });
+        most = std::max(most, w.size());
+    }
+    for (size_t i = most; i-- > 0;)
+        for (int l = n_layers_; l-- > 0;)
+            if (i < want[(size_t) l].size()) trickle_.emplace_back(l, want[(size_t) l][i]);
+}
+
+void ExpertTier::trickle_stop() {
+    if (trickle_.empty()) return;
+    if (recall_.empty()) recall_.resize((size_t) n_layers_);
+    for (size_t i = trickle_.size(); i-- > 0;) {
+        std::vector<int32_t>& r = recall_[(size_t) trickle_[i].first];
+        if (std::find(r.begin(), r.end(), trickle_[i].second) == r.end()) r.push_back(trickle_[i].second);
+    }
+    trickle_.clear();
+}
+
 bool ExpertTier::restore(bool ranked_too) {
+    if (s_.trickle > 0 && homes_.main == 0 && homes_.file == 0 && peers_.empty() && ext_per_layer_ == 0 && base_cap_.empty() && !s_.diag_tier_frozen) {
+        trickle_plan(ranked_too);
+        restore_enqueue(ranked_too, s_.trickle_layers);
+        return finish_bulk();
+    }
     restore_enqueue(ranked_too);
     return finish_bulk();
 }
@@ -320,6 +366,7 @@ void ExpertTier::shrink() {
 }
 
 void ExpertTier::lend_all() {
+    trickle_stop();
     shrink();
     if (lent_per_layer_ > 0 || !cache_.valid() || homes_.main > 0) return;
     settle();
@@ -644,6 +691,7 @@ bool ExpertTier::lend(uint64_t bytes, bool scratch, uint64_t preserve, int stage
     if (!core::device_memory(-1, free_b, total_b, why)) return false;
     free_b += lent_bytes_;
     if (free_b >= bytes + free_floor_) return true;
+    trickle_stop();
     const uint64_t miss = bytes + free_floor_ - free_b;
     const uint64_t beside = ext_per_layer_ ? (uint64_t) ext_.bytes() : 0;
     const int64_t mapped = cache_.mapped_bytes() - (int64_t) lent_bytes_;

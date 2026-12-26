@@ -107,6 +107,14 @@ __global__ void bf16_lo_kernel(const float* __restrict__ x, uint16_t* __restrict
     }
 }
 
+__global__ void __launch_bounds__(kThreads) scatter_rows_kernel(const float4* __restrict__ rows, const int32_t* __restrict__ at,
+                                                                 int quads, float4* __restrict__ out) {
+    const int j = (int) blockIdx.x;
+    float4* const o = out + (size_t) at[j] * quads;
+    const float4* const r = rows + (size_t) j * quads;
+    for (int i = threadIdx.x; i < quads; i += kThreads) o[i] = r[i];
+}
+
 constexpr int kMaxSlots = 16;   // latent_combine's slots a row at most
 
 template <bool Full>
@@ -826,6 +834,16 @@ void relu2(const float* x, float* y, int64_t n, float cap, void* stream) {
     if (n <= 0) return;
     bk::launch_pdl(relu2_kernel, dim3(elems_grid(n)), dim3(256), 0, (cudaStream_t) stream, x, y, n, cap);
     check("relu2");
+}
+
+void scatter_rows(const float* rows, const int32_t* at, int n, int width, float* out, void* stream) {
+    if (n <= 0) return;
+    if (width % 4 != 0) {
+        basalt::log::error("basalt", "mistral5: scatter_rows of %d columns", width);
+        std::exit(1);
+    }
+    scatter_rows_kernel<<<n, kThreads, 0, (cudaStream_t) stream>>>(reinterpret_cast<const float4*>(rows), at, width / 4, reinterpret_cast<float4*>(out));
+    check("scatter_rows");
 }
 
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,

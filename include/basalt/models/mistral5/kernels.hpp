@@ -60,6 +60,8 @@ void relu2(const float* x, float* y, int64_t n, float cap, void* stream);
 /// relu2 and the q8_1 codes of y in `yq` (the bits of basalt::kernels::native_quantize_q8_1 of y); n a multiple of 32.
 /// `y` may be null to skip writing FP32 outputs when only `yq` is consumed.
 void relu2_q8_1(const float* x, float* y, void* yq, int64_t n, float cap, void* stream);
+/// Row j of `rows` (n rows of `width`, a multiple of 4; pinned host memory will do) to row at[j] of `out`.
+void scatter_rows(const float* rows, const int32_t* at, int n, int width, float* out, void* stream);
 /// out[r] = rms(sum_j w[r][j] e[r * k + j]) * norm (j in slot order): the routed experts' latent sum through its norm.
 /// An entry of weight 0 (dropped by basalt::kernels::route_tail_skip) adds nothing, whatever its row holds.
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
