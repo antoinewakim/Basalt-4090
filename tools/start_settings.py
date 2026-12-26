@@ -27,11 +27,12 @@ from tools.model_file import ModelFile  # noqa: E402
 
 FOLDER = ROOT / "settings"
 INT8_KV = {"qwen4exp", "qwen35", "qwen35moe", "museglimmer", "inkling2"}
-CONTEXT = {"qwen4exp": 262144, "mistral5": 1048576}   # cells beyond the first 32,768 come from the expert cache as a chat needs them
+# at most what the model was made for (Flash-Next: 262,144). Cells beyond the first 32,768 come from the expert cache as a chat needs them, so
+# a long context costs a short chat nothing; Glimmer has no experts, and 524,288 does not fit beside a desktop
+CONTEXT = {"qwen4exp": 1048576, "mistral5": 1048576, "museglimmer": 262144}
 DEFAULT_CONTEXT = 131072
 MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse Glimmer 1.5"), ("Mistral-5-Nano", "Mistral 5 Nano"),
         ("Qwen4-35B-A3B", "Qwen4-35B-A3B")]     # how general.name starts, and the menu's name; other models come after these
-NOT_TUNED = {"Qwen4-35B-A3B"}
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
         "vision": 'pictures: "dynamic" or "off"'}
 
@@ -78,7 +79,7 @@ def choices(folder: Path) -> list[tuple[str, str, str]]:
             name = str((json.loads(ModelFile(str(f)).read("meta")).get("gguf_kv") or {}).get("general.name") or f.stem)
             rank, title = next(((i, t) for i, (k, t) in enumerate(MENU) if name.startswith(k)), (rank, name))
             size = settings(str(f))["max-context"] // 1024
-            title = f"{title:<22}{f'{size // 1024}M' if size >= 1024 else f'{size}K'} context{', not tuned yet' if title in NOT_TUNED else ''}" if done else title
+            title = f"{title:<22}{f'{size // 1024}M' if size >= 1024 else f'{size}K'} context" if done else title
             vec = vector(str(f)) if done else ""
         except (OSError, ValueError, LookupError):      # the engine says what is wrong with it
             pass
