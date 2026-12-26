@@ -16,9 +16,12 @@ tokenizer orders them.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
+import threading
+from collections import OrderedDict
 
 from serve import frontend
 from serve.frontend import Event, ToolCall
@@ -90,11 +93,73 @@ def _arguments(a):
     return a
 
 
+class EffortTurns:
+    """The reasoning effort of each conversation, and the user turns where it changed.
+
+    The settings stand before the first user turn, so naming another effort there makes a prompt that shares nothing with the
+    one before it: a switch from high to max in a chat of 665,000 tokens read all of them again, two minutes. A long chat keeps the
+    effort of its head; each later switch is a settings block of its own in front of the user turn it came with, and stays there.
+    The model follows such a block less closely than its head (max: 180 and 146 words of thinking on two questions, 208 and 254
+    from the head, 144 and 141 at high), so a chat short enough to read again in some seconds takes the new effort in its head. So
+    does a chat not seen before: after a restart nothing of it is cached either."""
+
+    KEEP = 256                        # conversations remembered, the least recently used forgotten first
+    LONG = 250_000                    # characters of text (some 70,000 tokens, 7 s to read) from which a chat keeps its head
+
+    def __init__(self):
+        self._chats: OrderedDict[bytes, list[tuple[int, str]]] = OrderedDict()   # key -> (user turn, effort), the head's first
+        self._mu = threading.Lock()
+
+    @staticmethod
+    def key(messages) -> bytes:
+        """What a conversation begins with: its messages up to its first user turn's end."""
+        h = hashlib.blake2b(digest_size=16)
+        seen = False
+        for m in messages:
+            user = m.get("role") == "user"
+            if seen and not user:
+                break
+            seen = seen or user
+            h.update(json.dumps([m.get("role"), [p if p is not None else 0 for p in _text(m.get("content"))]]).encode("utf-8", "surrogatepass"))
+        return h.digest()
+
+    @staticmethod
+    def size(messages) -> int:
+        return sum(len(p) for m in messages for p in [*_text(m.get("content")), m.get("reasoning_content")] if p)
+
+    def place(self, messages, turns: int, effort: str) -> dict[int, str]:
+        """Which user turns (0: the head) name which effort, for a prompt of `turns` user turns that asks for `effort`."""
+        if turns <= 1:
+            with self._mu:
+                self._put(self.key(messages), [(0, effort)])
+            return {0: effort}
+        key, last = self.key(messages), turns - 1
+        with self._mu:
+            at = [s for s in self._chats.get(key, []) if s[0] <= last] or [(0, effort)]
+            if at[-1][1] != effort and len(at) == 1 and self.size(messages) < self.LONG:
+                at = [(0, effort)]
+            if at[-1][1] != effort and at[-1][0] == last:
+                at.pop()                                    # the same turn asked again with another effort
+            if not at or at[-1][1] != effort:
+                at.append((last, effort))
+            self._put(key, at)
+        return dict(at)
+
+    def _put(self, key, at):
+        self._chats[key] = at
+        self._chats.move_to_end(key)
+        while len(self._chats) > self.KEEP:
+            self._chats.popitem(last=False)
+
+
 class Mistral5Template:
     """Renders messages as the v15 instruct tokenizer encodes them. `reasoning_effort` is low, high or max; thinking
-    off renders as low, the least the release knows (it has no switch)."""
+    off renders as low, the least the release knows (it has no switch). A conversation's later efforts: EffortTurns."""
 
     source = "mistral5 encoder (serve/models/mistral5.py)"
+
+    def __init__(self):
+        self.efforts = EffortTurns()
 
     def render(self, messages, tools=None, **kwargs):
         return self.render_spans(messages, tools, **kwargs)[0]
@@ -116,6 +181,9 @@ class Mistral5Template:
             messages = frontend.place_late_system(messages, False)  # the system messages after the first are it
         users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
         last_user = users[-1] if users else -1
+        turns = sum(1 for i in users if i == 0 or messages[i - 1].get("role") != "user")   # neighbours are one turn
+        efforts = self.efforts.place(messages, turns, effort)
+        turn = 0
         head_done = False
         i = 0
         while i < len(messages):
@@ -137,12 +205,17 @@ class Mistral5Template:
                         data(json.dumps([_tool(t) for t in tools], ensure_ascii=False))
                         ctl(TOOLS_END)
                     ctl(SETTINGS)
-                    settings = {"reasoning_effort": effort}
+                    settings = {"reasoning_effort": efforts[0]}
                     if json_schema is not None:          # the settings' names in order, as the instruct tokenizer sorts them
                         settings = {"json_schema": json_schema, **settings}
                     data(json.dumps(settings, ensure_ascii=False))
                     ctl(SETTINGS_END)
                     head_done = True
+                elif turn in efforts:
+                    ctl(SETTINGS)
+                    data(json.dumps({"reasoning_effort": efforts[turn]}))
+                    ctl(SETTINGS_END)
+                turn += 1
                 pieces = _joined([p for u in run for p in _text(u.get("content"))], TURN_JOIN)
                 if len(pieces) > 1 and pieces[-1] is None and all(isinstance(p, str) for p in pieces[:-1]):
                     pieces = [None, *pieces[:-1]]       # text and then its one picture: the picture leads

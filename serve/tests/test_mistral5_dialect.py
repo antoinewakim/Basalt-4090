@@ -3,7 +3,7 @@ checked against mistral_common 1.13.1), and the incremental parser of reasoning,
 import unittest
 
 from serve.models import Dialect, dialect_for
-from serve.models.mistral5 import Mistral5, Mistral5Parser, Mistral5Template
+from serve.models.mistral5 import EffortTurns, Mistral5, Mistral5Parser, Mistral5Template
 
 tool = {"name": "f", "description": "d", "parameters": {"type": "object", "properties": {}}}
 tc = lambda i, n, a: {"id": i, "type": "function", "function": {"name": n, "arguments": a}}
@@ -50,8 +50,8 @@ def parse(pieces, capped=False, **kw):
 
 class RenderTests(unittest.TestCase):
     def test_renders_match_the_instruct_tokenizer(self):
-        t = Mistral5Template()
         for name, (kw, want) in cases.items():
+            t = Mistral5Template()                                              # it remembers how each conversation began
             kw = dict(kw)
             with self.subTest(name):
                 self.assertEqual(t.render(kw.pop("messages"), **kw), want)
@@ -148,6 +148,35 @@ class RenderTests(unittest.TestCase):
                               '{"type": "object", "properties": {}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{"json_schema": ' + text +
                               ', "reasoning_effort": "high"}[/MODEL_SETTINGS][INST]x[/INST]')
         self.assertEqual(Dialect().format_kwargs(named), {})       # a model whose prompt states no schema takes none
+
+    def test_a_switched_effort_keeps_the_head_and_stands_before_its_own_turn(self):
+        def block(e):
+            return '[MODEL_SETTINGS]{"reasoning_effort": "%s"}[/MODEL_SETTINGS]' % e
+        t = Mistral5Template()
+        u, a = (lambda s: {"role": "user", "content": s}), (lambda s: {"role": "assistant", "content": s})
+        long = "b" * EffortTurns.LONG
+        one = [u("a")]
+        two = [*one, a(long), u("c")]
+        three = [*two, a("d"), u("e")]
+        first = t.render(one, reasoning_effort="high")
+        self.assertIn(block("high") + "[INST]a", first)
+        second = t.render(two, reasoning_effort="max")
+        self.assertTrue(second.startswith(first))                               # nothing before the new turn is read again
+        self.assertIn(block("max") + "[INST]c", second)
+        third = t.render(three, reasoning_effort="max")
+        self.assertTrue(third.startswith(second))
+        self.assertEqual(third.count("[MODEL_SETTINGS]"), 2)
+        back = t.render(three, reasoning_effort="low")                          # the same turn asked again with another effort
+        self.assertTrue(back.startswith(second))
+        self.assertIn(block("low") + "[INST]e", back)
+        self.assertEqual(t.render(three, reasoning_effort="max"), third)
+        self.assertIn(block("max") + "[INST]a", t.render(one, reasoning_effort="max"))   # a chat begun anew
+        other = Mistral5Template().render(three, reasoning_effort="max")        # after a restart nothing is cached: the head names it
+        self.assertEqual(other.count("[MODEL_SETTINGS]"), 1)
+        self.assertIn(block("max") + "[INST]a", other)
+        short = Mistral5Template()                                              # a short chat is read again: the head is followed best
+        short.render(one, reasoning_effort="high")
+        self.assertIn(block("max") + "[INST]a", short.render([*one, a("b"), u("c")], reasoning_effort="max"))
 
     def test_thinking_off_asks_for_low(self):
         out = Mistral5Template().render([{"role": "user", "content": "x"}], enable_thinking=False)
