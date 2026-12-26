@@ -33,8 +33,14 @@ static_assert(kSoloRows <= 32);
 
 constexpr int64_t kDefaultContext = 32768;
 constexpr int kMaxSecondCards = 5;   // --gpu-mode peer: the experts' blocks of layers on up to five cards beside the main one
-/// MTP drafts after an anchor at most (the pack's depth caps it).
-constexpr int kMaxDrafts = 3;
+/// MTP drafts after an anchor: the depth the release's block was trained at, which the default window asks for, and at most. Past its
+/// depth the block goes on feeding its own state, as it does within it; --spec asks for those, and the draft rule keeps the ones that pay.
+constexpr int kDraftDepth = 3, kMaxDrafts = 5;
+/// The drafts a one-card start makes for --spec `spec` with a block of depth `depth`.
+constexpr int draft_count(int spec, int depth) {
+    const int most = depth + (kMaxDrafts - kDraftDepth) < kMaxDrafts ? depth + (kMaxDrafts - kDraftDepth) : kMaxDrafts;
+    return spec - 1 < most ? spec - 1 : most;
+}
 // a subset draft head's spare rows (spec::DraftCtx), of which a prompt may take kDraftCtxPromptRows; the target's picks
 // are given rows kDraftCtxMin at a time
 constexpr int64_t kDraftCtxRows = 512, kDraftCtxPromptRows = 384, kDraftCtxMin = 4;
@@ -157,7 +163,7 @@ public:
     int batch_rows() const { return batch_rows_; }
     /// The rows a window of any kind holds at most: the hand-off's size.
     int window_rows() const { return batch_rows_ ? batch_rows_ : verify_rows_; }
-    /// The rows of a session's verification window (kSoloRows for a single slot drafting kMaxDrafts, else kRows).
+    /// The rows of a session's verification window (kSoloRows for a single slot drafting kDraftDepth or more, else kRows).
     int verify_rows() const { return verify_rows_; }
     /// What every session shares: one stream (so a slot's work never runs beside another's on the shared buffers), the
     /// prompt path, the batch window's scratch and graphs. Made with the first session.
