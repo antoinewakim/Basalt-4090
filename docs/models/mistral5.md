@@ -164,10 +164,11 @@ apart. A user turn of text and then one picture is rendered with the picture fir
 ## Vision
 
 `--vision dynamic` is the one image mode: the encoder runs in the engine, on the main card, with its weights staged in
-page-locked RAM, 1,777,876,992 B (1. In this fork a PC with less than 96 GB of RAM leaves them in the pack instead and streams them from there while a picture is read.656 GiB) for a Q8_0 pack and 3,341,893,632 B (3.112 GiB) for a pack made before the
+page-locked RAM, 1,777,876,992 B (1.656 GiB) for a Q8_0 pack and 3,341,893,632 B (3.112 GiB) for a pack made before the
 matrices were quantized; a picture borrows up to 0.88 GiB of the card from the expert copies while it is encoded and gives
 them back
-when the answer starts. `--vision cpu` and a GPU number (the sidecar) are refused; without `--vision` a request with an image
+when the answer starts. In this fork a PC with less than 96 GB of RAM leaves them in the pack and streams them from there while a
+picture is read. `--vision cpu` and a GPU number (the sidecar) are refused; without `--vision` a request with an image
 gets a 400. A picture is read at its own aspect ratio, up to 1,540 pixels a side, one row of the model's width for each 28 x 28
 pixel cell, so a 448 x 336 picture is 192 rows plus 12 line breaks, and a 1,316 x 1,080 one about 1,900.
 
