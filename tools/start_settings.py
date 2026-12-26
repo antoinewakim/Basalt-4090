@@ -4,7 +4,8 @@ long chats, the 8-bit KV cache where the model has one, and pictures when the fi
 that file. Flags given to start-basalt.bat come after it and win.
 
     python tools/start_settings.py MODEL.basalt [the flags given to start-basalt.bat]
-    python tools/start_settings.py --vector MODEL.basalt      the control vector beside a model that takes it, or nothing
+    python tools/start_settings.py --list FOLDER      the models in it, a line each: file|name|, and below a Flash-Next that has a
+                                                      control vector beside it a second line that ends with the vector's file
 
 Prints the words for `basalt serve`: --config and the file, or the settings as flags where there can be no file (--alias names the model
 of a command line only; a folder that takes no files).
@@ -28,13 +29,13 @@ FOLDER = ROOT / "settings"
 INT8_KV = {"qwen4exp", "qwen35", "qwen35moe", "museglimmer", "inkling2"}
 CONTEXT = {"qwen4exp": 262144}   # its cells beyond the first 32,768 come from the expert cache as a chat needs them
 DEFAULT_CONTEXT = 131072
+NO_PICTURES = {"mistral5"}   # its image encoder holds 3 GB of RAM, which 64 GB lack beside its experts: a third slower
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
         "vision": 'pictures: "dynamic" or "off"'}
 
 
 def vector(path: str) -> str:
-    """The first control vector (a GGUF) beside a Flash-Next pack, made for as many layers as the pack has: start-basalt.bat asks before
-    it uses one. Empty when there is none."""
+    """The first control vector (a GGUF) beside a Flash-Next pack, made for as many layers as the pack has. Empty when there is none."""
     kv = json.loads(ModelFile(path).read("meta")).get("gguf_kv") or {}
     if kv.get("general.architecture") != "qwen4exp":
         return ""
@@ -49,6 +50,20 @@ def vector(path: str) -> str:
     return ""
 
 
+def listed(folder: str) -> list[str]:
+    """start-basalt.bat's menu: every model file, a Flash-Next's "abliterated" choice right below it."""
+    lines = []
+    for f in sorted(Path(os.path.abspath(folder)).rglob("*.basalt"), key=lambda f: f.name.lower()):
+        lines.append(f"{f}|{f.stem}|")
+        try:
+            v = vector(str(f))
+        except (OSError, ValueError, LookupError):   # an unfinished download: the engine says what is wrong with it
+            v = ""
+        if v:
+            lines.append(f"{f}|{f.stem}, abliterated: fewer refusals|{v}")
+    return lines
+
+
 def settings(path: str) -> dict:
     mf = ModelFile(path)
     kv = json.loads(mf.read("meta")).get("gguf_kv") or {}
@@ -58,7 +73,7 @@ def settings(path: str) -> dict:
         out["kv"] = "int8"
     key = dialect_for(arch).vision_layers_key
     if kv.get(key) if key else "vision/mmproj" in mf.sections:
-        out["vision"] = "dynamic"
+        out["vision"] = "off" if arch in NO_PICTURES else "dynamic"
     return out
 
 
@@ -121,7 +136,7 @@ def words(model: str, given: list[str]) -> str:
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--vector":
-        print(vector(sys.argv[2]))
+    if sys.argv[1] == "--list":
+        print("\n".join(listed(sys.argv[2])))
     else:
         print(words(sys.argv[1], sys.argv[2:]))

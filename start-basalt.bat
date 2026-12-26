@@ -55,6 +55,7 @@ if errorlevel 1 (
 :python_ready
 
 rem ---- what to serve
+set "VECTOR="
 if "%~x1"==".basalt" (
   set "MODEL=%~f1"
   shift
@@ -70,10 +71,11 @@ if exist basalt_config.json (
 )
 set N=0
 if not exist models mkdir models
-if exist models for /r models %%f in (*.basalt) do (
+for /f "usebackq tokens=1,2,3 delims=|" %%a in (`.venv\Scripts\python.exe tools\start_settings.py --list models`) do (
   set /a N+=1
-  set "M!N!=%%f"
-  set "T!N!=%%~nxf"
+  set "M!N!=%%a"
+  set "T!N!=%%b"
+  set "V!N!=%%c"
 )
 if %N%==0 (
   echo No model yet. Put a .basalt file in the models folder beside this file, or drop one on this file.
@@ -88,6 +90,7 @@ if %N% gtr 1 (
   set /p "PICK=Which model? [1] "
 )
 set "MODEL=!M%PICK%!"
+set "VECTOR=!V%PICK%!"
 if not defined MODEL (
   echo There is no number %PICK%.
   goto :fail
@@ -101,18 +104,8 @@ set REST=%REST% %1
 shift
 goto :rest
 :go
-rem ---- a control vector beside Flash-Next (a small .gguf that makes it refuse less): used only when you say so
-set "VECTOR="
-for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py --vector "%MODEL%"`) do set "VECTOR=%%s"
-if not defined VECTOR goto :chosen
-echo.
-echo There is a control vector beside this model:
-echo   %VECTOR%
-echo With it the model is "abliterated": it refuses less. Use it only if you want that.
-set "YES="
-set /p "YES=Use it? [y/N] "
-if /i "%YES%"=="y" set REST=%REST% --control-vector "%VECTOR%" --cvec-mode project --control-vector-layer-range 4 44
-:chosen
+rem ---- the "abliterated" choice: the control vector beside Flash-Next (a small .gguf that makes it refuse less)
+if defined VECTOR set REST=%REST% --control-vector "%VECTOR%" --cvec-mode project --control-vector-layer-range 4 44
 set "SETTINGS="
 for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py "%MODEL%"%REST%`) do set "SETTINGS=%%s"
 echo Starting %MODEL%

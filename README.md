@@ -136,8 +136,8 @@ When it says `loaded`, open <http://127.0.0.1:8080>. Programs connect to `http:/
 `start-basalt.bat` picks settings for your model and keeps them in `settings\MODEL.json`. To change them, click the **cogwheel** on Basalt's
 page (or open the file in Notepad), save, close Basalt and start it again. Delete the file to get the automatic settings back.
 
-**Fewer refusals (Flash-Next, optional):** if you have a control vector made for it (a small `.gguf`), put it beside the model. The start file
-then asks whether to use it; without a `y` nothing changes. It is not part of this download.
+**Fewer refusals (Flash-Next, optional):** if you have a control vector made for it (a small `.gguf`), put it beside the model. The start
+file then lists the model a second time, right below itself, as "abliterated". The vector is not part of this download.
 
 Flags win over the file: `start-basalt.bat MODEL.basalt --port 8081`. All settings: [configuration](docs/configuration/index.md).
 
