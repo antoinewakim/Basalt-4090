@@ -448,6 +448,7 @@ __global__ void __launch_bounds__(kDecScoreWarps * 32, 4) idx_scores_decode_kern
 }
 
 #include "sdsa_panels.cuh"
+#include "sdsa_fused.cuh"
 
 // ---- thin top-k and attention kernel wrappers -------------------------------------------------------------------------
 
@@ -853,6 +854,36 @@ void idx_scores(const float* qf, const float* qw, const int32_t* pos, int rows, 
                        qw, pos, rows, top_k, c.idx, cs, scores, ld);
     }
     check("idx_scores");
+}
+
+int idx_select_rows(int top_k, int64_t max_keys, size_t scratch_bytes) {
+    if (max_keys < kFuseMinKeys || top_k > kFuseList / 2 || !samp_select_fits(idx_fuse_final_kernel)) return 0;
+    int rows = kFuseRows;
+    while (rows >= kScoreRows && fuse_scratch(nullptr, rows, max_keys).bytes > scratch_bytes) rows -= kScoreRows;
+    return rows < kScoreRows ? 0 : rows;
+}
+
+void idx_select(const float* qf, const float* qw, const int32_t* pos, int rows, int heads, int top_k, const SdsaCache& c, int64_t max_keys,
+                int32_t* sel, void* scratch, void* stream) {
+    if (rows <= 0) return;
+    if (heads != kIdxHeads || rows > kFuseRows) throw std::runtime_error("mistral5 idx_select: rows or heads");
+    const cudaStream_t st = (cudaStream_t) stream;
+    const int64_t cs = idx_stride(c), ld = (max_keys + 3) & ~(int64_t) 3;
+    if ((cs | (int64_t) (uintptr_t) c.idx) & 15) throw std::runtime_error("mistral5 idx_select: the keys' alignment");
+    const int S = fuse_samples(max_keys);
+    const FuseScratch z = fuse_scratch(scratch, rows, max_keys);
+    bk::launch_pdl(idx_fuse_sample_kernel, dim3((unsigned) ((S * 9 + 255) / 256)), dim3(256), 0, st, c.idx, cs, pos, S, z.keys, z.spos, rows);
+    const dim3 sgrid((unsigned) (S / kScoreKeys / kScoreTilesPerBlock), (unsigned) ((rows + kScoreRows - 1) / kScoreRows));
+    bk::launch_pdl(idx_scores_kernel<false>, sgrid, dim3(kScoreWarps * 32), 0, st, qf, qw, (const int32_t*) z.spos, rows, top_k,
+                   (const uint8_t*) z.keys, kFuseStride, z.sampled, (int64_t) S);
+    bk::launch_pdl(idx_fuse_threshold_kernel, dim3((unsigned) rows), dim3(kTopThreads), 0, st, (const float*) z.sampled, pos, S, top_k, z.thr, z.count);
+    const int64_t tiles = (max_keys + kScoreKeys - 1) / kScoreKeys;
+    const dim3 grid((unsigned) ((rows + kScoreRows - 1) / kScoreRows), (unsigned) ((tiles + kFuseTiles - 1) / kFuseTiles));
+    bk::launch_pdl(idx_fuse_scores_kernel, grid, dim3(kScoreWarps * 32), 0, st, qf, qw, pos, rows, c.idx, cs, (const uint32_t*) z.thr, z.count, z.list);
+    cudaMemsetAsync(z.locks, 0, kFuseSpare * 4, st);
+    bk::launch_pdl(idx_fuse_final_kernel, dim3((unsigned) rows), dim3(kSampThreads), kSampSmemBytes, st, qf, qw, pos, rows, top_k, c.idx, cs,
+                   (const uint32_t*) z.count, (const uint64_t*) z.list, z.locks, z.spare, ld, sel);
+    check("idx_select");
 }
 
 size_t idx_topk_scratch_bytes(int rows, int top_k, int64_t max_keys) {

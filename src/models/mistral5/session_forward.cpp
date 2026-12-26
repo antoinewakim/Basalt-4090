@@ -254,6 +254,16 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
     const bool use_q8 = !w.prompt_rows(rows);
     const size_t q8_row_bytes = (size_t) g_.n_head * (size_t) (g_.head_dim / 32) * 36;
     const auto attend = [&](const SdsaCache& sc, int row0, int nrows, int64_t kb) {
+        // behind a long chat: many rows a launch, their scores not stored
+        if (const int most = use_q8 || nrows < 32 || idx_stride(sc) % 16 ? 0 : std::min(w.pass, idx_select_rows(g_.top_k, kb, (size_t) w.score_cap * 4)); most > 0) {
+            for (int r0 = row0; r0 < row0 + nrows; r0 += most) {
+                const int n = std::min(most, row0 + nrows - r0);
+                idx_select(w.qf + (size_t) r0 * H * g_.idx_dim, w.qw + (size_t) r0 * H, pos + r0, n, H, g_.top_k, sc, kb, w.sel, w.scores, stream_);
+                sdsa_attend_rows(w.proj + (size_t) r0 * ld, ld, pos + r0, w.sel, n, g_.n_head, g_.top_k, scale, sc, w.att + (size_t) r0 * qd,
+                                 stream_);
+            }
+            return;
+        }
         uint32_t* k_panels = nullptr;
         float* q_panels = nullptr;
         const int64_t pos_end = std::min(kb, backed_);

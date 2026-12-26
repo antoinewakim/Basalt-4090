@@ -317,6 +317,12 @@ void idx_scores(const float* qf, const float* qw, const int32_t* pos, int rows, 
 /// is selected in two stages over several blocks, with the same result as one block.
 void idx_topk(const float* scores, int64_t ld, const int32_t* pos, int rows, int top_k, int64_t max_keys, int32_t* sel,
               void* scratch, void* stream);
+/// idx_scores and idx_topk in one for a prompt chunk's rows (one position after the other) behind a long chat: sel [rows][top_k] is what
+/// they give, and the scores are not stored (kernels/sdsa_fused.cuh). At most idx_select_rows rows a call, given the scratch's bytes; 0:
+/// not for these shapes.
+int idx_select_rows(int top_k, int64_t max_keys, size_t scratch_bytes);
+void idx_select(const float* qf, const float* qw, const int32_t* pos, int rows, int heads, int top_k, const SdsaCache& c, int64_t max_keys,
+                int32_t* sel, void* scratch, void* stream);
 /// Bytes of scratch for idx_topk with at most `rows` rows and `max_keys` keys: the candidates of a long row split over blocks.
 size_t idx_topk_scratch_bytes(int rows, int top_k, int64_t max_keys);
 /// Bytes of attention scratch for `rows` rows attending to at most top_k of at most `max_keys` keys.

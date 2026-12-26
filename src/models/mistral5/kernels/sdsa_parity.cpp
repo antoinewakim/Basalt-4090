@@ -63,6 +63,53 @@ std::vector<int32_t> cpu_topk_ref(const float* scores, int64_t n, int top_k) {
     return out;
 }
 
+// idx_select against idx_scores and idx_topk: a prompt chunk's rows behind a long chat, the same keys chosen. `kind` 0: keys and queries at
+// random; 1: every key the same (each row's scores all equal: the lists run over, the lowest positions win); 2: a few hundred keys that
+// score and the rest nothing (the lists fall short or run over with zeros).
+void test_idx_select(cudaStream_t st) {
+    constexpr int kH = 4, kTop = 2048;
+    struct Case { int64_t keys; int rows, kind; };
+    for (const Case c : {Case{70000, 40, 0}, {70000, 200, 0}, {300000, 100, 0}, {300000, 33, 1}, {90000, 35, 2}, {500000, 64, 0}}) {
+        std::vector<uint8_t> h_idx((size_t) c.keys * kIdxCell, 0);
+        std::mt19937 rng(900 + (unsigned) c.keys + (unsigned) c.kind);
+        for (int64_t k = 0; k < c.keys; ++k) {
+            uint8_t* row = h_idx.data() + (size_t) k * kIdxCell;
+            const bool on = c.kind != 2 || k % 211 == 5;
+            for (int i = 0; i < kIdxDim; ++i)
+                row[i] = !on ? 0 : c.kind == 1 ? 0x30 : (uint8_t) ((rng() & 1u) << 7 | (0x28 + rng() % 0x18));
+            const float s = 0.0625f;
+            std::memcpy(row + kIdxDim, &s, 4);
+        }
+        SdsaCache cache{};
+        cache.fmt = KvFmt::Fp8, cache.cs = 4096, cache.ics = kIdxCell, cache.idx = dev(h_idx);
+        std::vector<int32_t> pos((size_t) c.rows);
+        for (int r = 0; r < c.rows; ++r) pos[(size_t) r] = (int32_t) (c.keys - c.rows + r);
+        int32_t* d_pos = dev(pos);
+        float *d_qf = dev(rnd((size_t) c.rows * kH * kIdxDim, c.kind == 1 ? 0.1f : -2.f, 2.f, 55)), *d_qw = dev(rnd((size_t) c.rows * kH, 0.1f, 1.f, 56));
+        const size_t bytes = std::max<size_t>((size_t) 32 * c.keys * 4, 64u << 20);
+        float* d_scr = zeros<float>(bytes / 4);
+        void* d_top = zeros<uint8_t>(std::max<size_t>(idx_topk_scratch_bytes(32, kTop, c.keys), 256));
+        int32_t *want = zeros<int32_t>((size_t) c.rows * kTop), *got = zeros<int32_t>((size_t) c.rows * kTop);
+        for (int r0 = 0; r0 < c.rows; r0 += 32) {
+            const int n = std::min(32, c.rows - r0);
+            idx_scores(d_qf + (size_t) r0 * kH * kIdxDim, d_qw + (size_t) r0 * kH, d_pos + r0, n, kH, kTop, cache, c.keys, d_scr, c.keys, st);
+            idx_topk(d_scr, c.keys, d_pos + r0, n, kTop, c.keys, want + (size_t) r0 * kTop, d_top, st);
+        }
+        const int most = idx_select_rows(kTop, c.keys, bytes);
+        expect(most >= 32, "idx_select takes the shape");
+        for (int r0 = 0; r0 < c.rows && most >= 32; r0 += most)
+            idx_select(d_qf + (size_t) r0 * kH * kIdxDim, d_qw + (size_t) r0 * kH, d_pos + r0, std::min(most, c.rows - r0), kH, kTop, cache, c.keys,
+                       got + (size_t) r0 * kTop, d_scr, st);
+        ck(cudaStreamSynchronize(st), "idx_select");
+        const auto a = host(want, (size_t) c.rows * kTop), b = host(got, (size_t) c.rows * kTop);
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "idx_select keys=%lld rows=%d kind=%d: the keys idx_scores and idx_topk choose", (long long) c.keys, c.rows, c.kind);
+        expect(a == b, msg);
+        if (a == b) std::printf("%s\n", msg);
+        for (void* p : {(void*) cache.idx, (void*) d_pos, (void*) d_qf, (void*) d_qw, (void*) d_scr, d_top, (void*) want, (void*) got}) cudaFree(p);
+    }
+}
+
 void test_idx_scores_parity(cudaStream_t st) {
     constexpr int kH = 4, kTop = 2048;
     const int64_t n_keys = 4096;
@@ -989,7 +1036,7 @@ int main(int argc, char** argv) {
     else if (wide_only) test_idx_scores_wide(st, do_bench);
     else if (topk_only) { test_idx_topk_parity(st); test_idx_topk_mixed_depth(st); if (do_bench) bench_idx_topk_depth(st); }
     else {
-        test_idx_scores_parity(st); test_idx_scores_depth(st, do_bench); test_idx_scores_wide(st, do_bench);
+        test_idx_select(st); test_idx_scores_parity(st); test_idx_scores_depth(st, do_bench); test_idx_scores_wide(st, do_bench);
         test_idx_panels_parity(st); test_idx_topk_parity(st); test_idx_topk_mixed_depth(st);
         test_attend_and_q8_parity(st); test_attend_h8_parity(st); test_attend_stress(st);
         test_attend_tiny_weights(st);

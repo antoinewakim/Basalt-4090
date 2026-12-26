@@ -363,6 +363,98 @@ __device__ __forceinline__ uint32_t samp_pick_threshold(SampShared& sm, const fl
     return pre;
 }
 
+// The exact top-`take` of the candidates cand[0 .. n_gt) (n_gt >= take; lower index first among equals), ascending into `out`.
+__device__ void samp_resolve(SampShared& sm, uint32_t n_gt, uint32_t take, int64_t n, int32_t* __restrict__ out) {
+    const int tid = (int) threadIdx.x;
+    // Phase 2: exact top-take among cand[0..n_gt) completely in shared memory.
+    uint32_t pre = 0u, mask = 0u, want = take;
+    if (n_gt > take) {
+        samp_clear_hist(sm, 2048);
+        for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) atomicAdd(&sm.hist[sm.cand_key[i] >> 21], 1u);
+        __syncthreads();
+        samp_find_thr_2048(sm, take);
+        pre = sm.thr_bin << 21; mask = 0xFFE00000u; want = sm.need;
+        if (want < sm.eq_total) {
+            samp_clear_hist(sm, 2048);
+            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
+                const uint32_t k = sm.cand_key[i];
+                if ((k & mask) == pre) atomicAdd(&sm.hist[(k >> 10) & 0x7FFu], 1u);
+            }
+            __syncthreads();
+            samp_find_thr_2048(sm, want);
+            pre |= sm.thr_bin << 10; mask |= 0x001FFC00u; want = sm.need;
+        }
+        if (want < sm.eq_total) {
+            samp_clear_hist(sm, 1024);
+            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
+                const uint32_t k = sm.cand_key[i];
+                if ((k & mask) == pre) atomicAdd(&sm.hist[k & 0x3FFu], 1u);
+            }
+            __syncthreads();
+            samp_find_thr_1024(sm, want);
+            pre |= sm.thr_bin; mask = 0xFFFFFFFFu; want = sm.need;
+        }
+    }
+
+    uint32_t idx_pre = 0u, idx_mask = 0u, idx_want = want;
+    const bool need_idx_tie = (n_gt > take) && (want < sm.eq_total);
+    if (need_idx_tie) {
+        samp_clear_hist(sm, 2048);
+        for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads)
+            if ((sm.cand_key[i] & mask) == pre) atomicAdd(&sm.hist[(~sm.cand_idx[i]) >> 21], 1u);
+        __syncthreads();
+        samp_find_thr_2048(sm, idx_want);
+        idx_pre = sm.thr_bin << 21; idx_mask = 0xFFE00000u; idx_want = sm.need;
+        if (idx_want < sm.eq_total) {
+            samp_clear_hist(sm, 2048);
+            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
+                if ((sm.cand_key[i] & mask) == pre) {
+                    const uint32_t ik = ~sm.cand_idx[i];
+                    if ((ik & idx_mask) == idx_pre) atomicAdd(&sm.hist[(ik >> 10) & 0x7FFu], 1u);
+                }
+            }
+            __syncthreads();
+            samp_find_thr_2048(sm, idx_want);
+            idx_pre |= sm.thr_bin << 10; idx_mask |= 0x001FFC00u; idx_want = sm.need;
+        }
+        if (idx_want < sm.eq_total) {
+            samp_clear_hist(sm, 1024);
+            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
+                if ((sm.cand_key[i] & mask) == pre) {
+                    const uint32_t ik = ~sm.cand_idx[i];
+                    if ((ik & idx_mask) == idx_pre) atomicAdd(&sm.hist[ik & 0x3FFu], 1u);
+                }
+            }
+            __syncthreads();
+            samp_find_thr_1024(sm, idx_want);
+            idx_pre |= sm.thr_bin; idx_mask = 0xFFFFFFFFu;
+        }
+    }
+
+    // Compact exact `take` unique indices, then sort ascending via 11-bit MSB bucket sort (safe bitonic fallback).
+    __syncthreads();   // with n_gt == take no barrier came since the count was read: a warp still reading it must not see the clear
+    if (tid == 0) sm.n_gt = 0u;
+    __syncthreads();
+    const bool use_hist = (take <= 2048u);
+    uint32_t* stage = use_hist ? sm.hist : reinterpret_cast<uint32_t*>(out);
+    for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
+        bool keep = (n_gt == take);
+        if (!keep) {
+            const uint32_t km = sm.cand_key[i] & mask;
+            if (km > pre) keep = true;
+            else if (km == pre) keep = !need_idx_tie || (((~sm.cand_idx[i]) & idx_mask) >= idx_pre);
+        }
+        if (keep) {
+            const uint32_t p = atomicAdd(&sm.n_gt, 1u);
+            if (p < take) stage[p] = sm.cand_idx[i];
+        }
+    }
+    __syncthreads();
+    for (uint32_t i = (uint32_t) tid; i < take; i += kSampThreads) sm.cand_key[i] = stage[i];
+    __syncthreads();
+    samp_sort_indices(sm, sm.cand_key, sm.cand_idx, take, (uint32_t) n, out);
+}
+
 // Single-pass exact top-k using a sampled 32-bit threshold.
 __device__ void top_select_f32_sampled(SampShared& sm, const float* __restrict__ s, int64_t n, uint32_t take,
                                        int32_t* __restrict__ out, uint32_t row_seed) {
@@ -528,93 +620,7 @@ __device__ void top_select_f32_sampled(SampShared& sm, const float* __restrict__
         return;
     }
 
-    // Phase 2: exact top-take among cand[0..n_gt) completely in shared memory.
-    uint32_t pre = 0u, mask = 0u, want = take;
-    if (n_gt > take) {
-        samp_clear_hist(sm, 2048);
-        for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) atomicAdd(&sm.hist[sm.cand_key[i] >> 21], 1u);
-        __syncthreads();
-        samp_find_thr_2048(sm, take);
-        pre = sm.thr_bin << 21; mask = 0xFFE00000u; want = sm.need;
-        if (want < sm.eq_total) {
-            samp_clear_hist(sm, 2048);
-            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
-                const uint32_t k = sm.cand_key[i];
-                if ((k & mask) == pre) atomicAdd(&sm.hist[(k >> 10) & 0x7FFu], 1u);
-            }
-            __syncthreads();
-            samp_find_thr_2048(sm, want);
-            pre |= sm.thr_bin << 10; mask |= 0x001FFC00u; want = sm.need;
-        }
-        if (want < sm.eq_total) {
-            samp_clear_hist(sm, 1024);
-            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
-                const uint32_t k = sm.cand_key[i];
-                if ((k & mask) == pre) atomicAdd(&sm.hist[k & 0x3FFu], 1u);
-            }
-            __syncthreads();
-            samp_find_thr_1024(sm, want);
-            pre |= sm.thr_bin; mask = 0xFFFFFFFFu; want = sm.need;
-        }
-    }
-
-    uint32_t idx_pre = 0u, idx_mask = 0u, idx_want = want;
-    const bool need_idx_tie = (n_gt > take) && (want < sm.eq_total);
-    if (need_idx_tie) {
-        samp_clear_hist(sm, 2048);
-        for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads)
-            if ((sm.cand_key[i] & mask) == pre) atomicAdd(&sm.hist[(~sm.cand_idx[i]) >> 21], 1u);
-        __syncthreads();
-        samp_find_thr_2048(sm, idx_want);
-        idx_pre = sm.thr_bin << 21; idx_mask = 0xFFE00000u; idx_want = sm.need;
-        if (idx_want < sm.eq_total) {
-            samp_clear_hist(sm, 2048);
-            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
-                if ((sm.cand_key[i] & mask) == pre) {
-                    const uint32_t ik = ~sm.cand_idx[i];
-                    if ((ik & idx_mask) == idx_pre) atomicAdd(&sm.hist[(ik >> 10) & 0x7FFu], 1u);
-                }
-            }
-            __syncthreads();
-            samp_find_thr_2048(sm, idx_want);
-            idx_pre |= sm.thr_bin << 10; idx_mask |= 0x001FFC00u; idx_want = sm.need;
-        }
-        if (idx_want < sm.eq_total) {
-            samp_clear_hist(sm, 1024);
-            for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
-                if ((sm.cand_key[i] & mask) == pre) {
-                    const uint32_t ik = ~sm.cand_idx[i];
-                    if ((ik & idx_mask) == idx_pre) atomicAdd(&sm.hist[ik & 0x3FFu], 1u);
-                }
-            }
-            __syncthreads();
-            samp_find_thr_1024(sm, idx_want);
-            idx_pre |= sm.thr_bin; idx_mask = 0xFFFFFFFFu;
-        }
-    }
-
-    // Compact exact `take` unique indices, then sort ascending via 11-bit MSB bucket sort (safe bitonic fallback).
-    __syncthreads();   // with n_gt == take no barrier came since the count was read: a warp still reading it must not see the clear
-    if (tid == 0) sm.n_gt = 0u;
-    __syncthreads();
-    const bool use_hist = (take <= 2048u);
-    uint32_t* stage = use_hist ? sm.hist : reinterpret_cast<uint32_t*>(out);
-    for (uint32_t i = (uint32_t) tid; i < n_gt; i += kSampThreads) {
-        bool keep = (n_gt == take);
-        if (!keep) {
-            const uint32_t km = sm.cand_key[i] & mask;
-            if (km > pre) keep = true;
-            else if (km == pre) keep = !need_idx_tie || (((~sm.cand_idx[i]) & idx_mask) >= idx_pre);
-        }
-        if (keep) {
-            const uint32_t p = atomicAdd(&sm.n_gt, 1u);
-            if (p < take) stage[p] = sm.cand_idx[i];
-        }
-    }
-    __syncthreads();
-    for (uint32_t i = (uint32_t) tid; i < take; i += kSampThreads) sm.cand_key[i] = stage[i];
-    __syncthreads();
-    samp_sort_indices(sm, sm.cand_key, sm.cand_idx, take, (uint32_t) n, out);
+    samp_resolve(sm, n_gt, take, n, out);
 }
 
 template <class Kernel>
