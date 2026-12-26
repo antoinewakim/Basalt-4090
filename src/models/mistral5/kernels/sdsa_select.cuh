@@ -13,7 +13,7 @@
 namespace basalt::models::mistral5 {
 namespace {
 
-constexpr int kSelSamples = 16384;       // a power of two of kTopThreads
+constexpr int kSelSamples = 8192;        // a multiple of kTopThreads; of a million keys some 17 of the 2,048 best are among them, and 37 are asked for
 constexpr int kSelList = 4096;           // positions a chunk lists at most
 constexpr int kSelCand = 8192;           // candidates a row's last selection takes (top_select_f32_reg8k_stage)
 constexpr int64_t kSelMinKeys = 65536;   // below it a row's chunks merge in one launch
