@@ -66,7 +66,7 @@ add_library(platform STATIC
   ${BASALT_CMAKE_ROOT}/src/platform/direct_file.cpp ${BASALT_CMAKE_ROOT}/src/platform/direct_file_posix.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/process.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/mapped_file.cpp ${BASALT_CMAKE_ROOT}/src/platform/cpu.cpp
-  ${BASALT_CMAKE_ROOT}/src/platform/system.cpp ${BASALT_CMAKE_ROOT}/src/platform/dynlib.cpp
+  ${BASALT_CMAKE_ROOT}/src/platform/system.cpp ${BASALT_CMAKE_ROOT}/src/platform/disk_yield.cpp ${BASALT_CMAKE_ROOT}/src/platform/dynlib.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/shared_memory.cpp
   ${BASALT_CMAKE_ROOT}/src/platform/vram_backing.cpp)
 target_include_directories(platform PUBLIC ${BASALT_CMAKE_ROOT}/include)

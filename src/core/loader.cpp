@@ -4,7 +4,9 @@
 
 #include "basalt/core/load_progress.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/disk_yield.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 
@@ -599,6 +601,10 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
     }
     for (size_t i = 0; i < handles.size(); ++i)
         if (!m.open(plan.files()[i], allow_direct, handles[i], err)) return false;
+    std::vector<int> fds;
+    for (const FileHandle* f : handles) fds.push_back(f->direct);
+    const int yields = (int) exp_flag("disk_yield", 1);   // 0: never, 2: also while nobody touches the PC
+    const platform::DiskYield yield(yields > 0 ? fds : std::vector<int>{}, yields > 1);
 
     // two rounds: the file reads, then the copies from memory, whose sources those reads fill.  The file reads that land
     // on a card come first, each sweep in plan order: the cards get their share before RAM fills, whatever order the
@@ -949,6 +955,8 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         for (auto& t : pool) t.join();
     }
     if (any_dev) (void) cudaSetDevice(prev_device);
+    if (const int ms = yield.stepped_back_ms(); ms > 0)
+        basalt::log::info("basalt loader", "the reads let other programs' pass for %.1f s: the PC was in use", ms / 1000.0);
     if (failed.load()) {
         err = fail_msg;
         return false;
