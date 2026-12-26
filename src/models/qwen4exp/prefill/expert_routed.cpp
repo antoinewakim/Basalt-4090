@@ -71,7 +71,8 @@ bool Prefill::Run::Chunk::Experts::Group::routed_walk() {
     fused::quantize_act_native(m.mixed32(T, m.cs), T, N, m.Xq, m.cs);
     pmark("moe_tables", m.cs);
     const auto& f = lay.fmt[(size_t) l];
-    const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off, f.up_type, f.up_row};
+    const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off, f.up_type, f.up_row,
+                               (int) f.n_embd, (int) f.n_ff};
     const auto run_batch = [&](size_t v0, size_t v1, auto blob_of) {
         fused::Batch b;
         b.e0 = (int) v0;

@@ -44,21 +44,24 @@ constexpr int GU_ROWS_K = 2560, D_ROWS_K = 640;   // K of gate/up (n_embd) and o
 constexpr int T_IQ2_XXS = GGML_TYPE_IQ2_XXS, T_IQ2_XS = GGML_TYPE_IQ2_XS, T_IQ2_S = GGML_TYPE_IQ2_S,
               T_IQ3_XXS = GGML_TYPE_IQ3_XXS, T_IQ3_S = GGML_TYPE_IQ3_S, T_IQ4_XS = GGML_TYPE_IQ4_XS,
               T_IQ4_NL = GGML_TYPE_IQ4_NL, T_Q2_0 = GGML_TYPE_Q2_0, T_Q4_K = GGML_TYPE_Q4_K,
-              T_Q8_0 = GGML_TYPE_Q8_0;
+              T_Q8_0 = GGML_TYPE_Q8_0, T_Q5_K = GGML_TYPE_Q5_K, T_Q6_K = GGML_TYPE_Q6_K;
 static_assert(sizeof(block_iq2_xxs) == 66 && sizeof(block_iq2_xs) == 74 && sizeof(block_iq2_s) == 82 &&
               sizeof(block_iq3_xxs) == 98 && sizeof(block_iq3_s) == 110 && sizeof(block_iq4_xs) == 136 &&
               sizeof(block_iq4_nl) == 18 && sizeof(block_q2_0) == 18 && sizeof(block_q4_K) == 144 &&
-              sizeof(block_q8_0) == 34, "the block layouts this file decodes");
+              sizeof(block_q8_0) == 34 && sizeof(block_q5_K) == 176 && sizeof(block_q6_K) == 210, "the block layouts this file decodes");
+
+// v2: where a Q6_K half-super-block's high bits and scales lie in its raw slot, behind the codes, and the slot's bytes: each copied in 4-byte pieces, from the word its 2-byte aligned start lies in
+constexpr uint32_t Q6_HI = 68, Q6_SC = 104, Q6_SLOT = 116;
 
 // block bytes, values per block, scale per 16 values, codebook bytes in shared memory
 __host__ __device__ constexpr int block_bytes(int t) {
     return t == T_IQ2_XXS ? 66 : t == T_IQ2_XS ? 74 : t == T_IQ2_S ? 82 : t == T_IQ3_XXS ? 98 : t == T_IQ3_S ? 110
-         : t == T_IQ4_XS ? 136 : t == T_Q4_K ? 144 : t == T_Q8_0 ? 34 : 18;
+         : t == T_IQ4_XS ? 136 : t == T_Q4_K ? 144 : t == T_Q5_K ? 176 : t == T_Q6_K ? 210 : t == T_Q8_0 ? 34 : 18;
 }
 __host__ __device__ constexpr int block_qk(int t) {
     return (t == T_IQ4_NL || t == T_Q8_0) ? 32 : t == T_Q2_0 ? 64 : 256;
 }
-__host__ __device__ constexpr bool per16(int t) { return t == T_IQ2_XS || t == T_IQ2_S; }
+__host__ __device__ constexpr bool per16(int t) { return t == T_IQ2_XS || t == T_IQ2_S || t == T_Q6_K; }
 __host__ __device__ constexpr int grid_bytes(int t) {
     return t == T_IQ2_XXS ? 256 * 8 : t == T_IQ2_XS ? 512 * 8 : t == T_IQ2_S ? 1024 * 8 : t == T_IQ3_XXS ? 256 * 4
          : t == T_IQ3_S ? 512 * 4 : 0;

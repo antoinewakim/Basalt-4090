@@ -94,13 +94,13 @@ void fill_matrix(uint8_t* m, ggml_type t, int64_t rows, int64_t cols, std::mt199
     std::uniform_int_distribution<int> byte(0, 255);
     const float lo = t == GGML_TYPE_IQ3_S ? 0.0004f : t == GGML_TYPE_IQ4_XS ? 0.00005f
                    : t == GGML_TYPE_IQ4_NL ? 0.0002f : t == GGML_TYPE_Q2_0 ? 0.004f
-                   : t == GGML_TYPE_Q4_K ? 0.0002f : t == GGML_TYPE_Q8_0 ? 0.0002f : 0.0008f;
+                   : t == GGML_TYPE_Q4_K ? 0.0002f : t == GGML_TYPE_Q5_K ? 0.0001f : t == GGML_TYPE_Q6_K ? 0.00002f : t == GGML_TYPE_Q8_0 ? 0.0002f : 0.0008f;
     std::uniform_real_distribution<float> sc(lo, 6.0f * lo);
     for (size_t i = 0; i < nb * bs; ++i) m[i] = (uint8_t) byte(rng);
     for (size_t b = 0; b < nb; ++b) {
         const ggml_fp16_t h = ggml_fp32_to_fp16(sc(rng));
-        std::memcpy(m + b * bs, &h, 2);
-        if (t == GGML_TYPE_Q4_K) {
+        std::memcpy(m + b * bs + (t == GGML_TYPE_Q6_K ? bs - 2 : 0), &h, 2);
+        if (t == GGML_TYPE_Q4_K || t == GGML_TYPE_Q5_K) {
             const ggml_fp16_t hm = ggml_fp32_to_fp16(sc(rng));
             std::memcpy(m + b * bs + 2, &hm, 2);
         }
@@ -323,7 +323,8 @@ void reference_part(const Pair& p, cudaStream_t s) {
     for (int e = 0; e < E; ++e) {
         host[(size_t) e] = make_blob(p, geo, rng);
         dev.push_back(std::make_unique<Dev>(geo.bytes + 4096 * (size_t) (e % 3) + 64));   // unrelated addresses
-        uint8_t* q = dev.back()->as<uint8_t>() + 256 * (size_t) (e % 3) + 2 * (size_t) (e % 2);   // 2-byte aligned
+        const size_t step = p.gu == GGML_TYPE_Q5_K || p.d == GGML_TYPE_Q5_K ? 16 : 2;             // the alignment the format needs
+        uint8_t* q = dev.back()->as<uint8_t>() + 256 * (size_t) (e % 3) + step * (size_t) (e % 2);
         ck(cudaMemcpy(q, host[(size_t) e].data(), geo.bytes, cudaMemcpyHostToDevice), "blob");
         blob[(size_t) e] = q;
     }
@@ -646,6 +647,9 @@ int main(int argc, char** argv) {
             {GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, "Q8_0 / Q8_0", GGML_TYPE_COUNT, 2560, 640, 10, 512, true},
             {GGML_TYPE_IQ4_XS, GGML_TYPE_Q4_K, "A3B IQ4_XS / Q4_K", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
             {GGML_TYPE_Q4_K, GGML_TYPE_Q4_K, "A3B Q4_K / Q4_K", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
+            {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, "A3B Q4_K / Q5_K", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
+            {GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, "A3B Q4_K / Q6_K", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
+            {GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, "A3B Q5_K / Q6_K", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
             {GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, "A3B Q8_0 / Q8_0", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
             {GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, "A3B IQ4_XS / Q8_0", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
             {GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL, "A3B IQ3_XXS / IQ4_NL", GGML_TYPE_COUNT, 2048, 512, 8, 256, true},
@@ -669,8 +673,8 @@ int main(int argc, char** argv) {
                fused::native_v2_covers(GGML_TYPE_IQ2_S, GGML_TYPE_Q2_0, GGML_TYPE_IQ2_XXS, 2048, 512),
                "mixed gate/up must not be supported at 2048 x 512");
         refuse(fused::native_supported(GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, -1, 2048, 512) ||
-               fused::native_supported(GGML_TYPE_IQ4_XS, GGML_TYPE_Q6_K, -1, 2048, 512),
-               "Q6_K must not be supported by fused native kernels");
+               fused::native_supported(GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, -1, 2560, 640),
+               "Q6_K must not be supported as gate/up, nor down at n_ff 640");
         fused::native_v2_override(0);
         refuse(fused::native_supported(GGML_TYPE_IQ4_XS, GGML_TYPE_Q4_K, -1, 2048, 512) ||
                fused::native_supported(GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL, -1, 2048, 512) ||
@@ -706,7 +710,10 @@ int main(int argc, char** argv) {
             if (ref) reference_part(p, s);
         }
         if (timing) {
-            for (const Pair& p : {pairs[0], pairs[1], pairs[4], pairs[3], pairs[2], pairs[5], pairs[9], pairs[10], pairs[11], pairs[12]}) {
+            std::vector<Pair> timed{pairs[0], pairs[1], pairs[4], pairs[3], pairs[2], pairs[5], pairs[9], pairs[10], pairs[11], pairs[12]};
+            for (const Pair& p : pairs)
+                if (p.d == GGML_TYPE_Q5_K || p.d == GGML_TYPE_Q6_K) timed.push_back(p);
+            for (const Pair& p : timed) {
                 if (only && std::string(p.name).find(only) == std::string::npos) continue;
                 for (int T : chunks) timing_part(p, T, s);
             }

@@ -287,7 +287,7 @@ static bool rows16_pack() {
         if (basalt::core::exp_flag("moe_rows16", 1) == 0 || !lay.native || !fused_ring()) return false;
         for (size_t l = 0; l < lay.fmt.size(); ++l)
             if (lay.has_per_expert((int64_t) l) || !fused::native_rows16(lay.fmt[l].d_type)) return false;
-        return !lay.fmt.empty() && N == 2560 && FF == 640;
+        return !lay.fmt.empty() && ((N == 2560 && FF == 640) || (N == 2048 && FF == 512));
     }();
     return all && (K == 8 || K == 10);
 }

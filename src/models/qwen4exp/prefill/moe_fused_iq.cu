@@ -156,7 +156,8 @@ int v2_occ() {
         if (setup_v2<T_IQ2_XXS, true>(occ) && setup_v2<T_IQ2_XS, true>(occ) && setup_v2<T_IQ2_S, true>(occ) &&
             setup_v2<T_IQ3_XXS, true>(occ) && setup_v2<T_IQ3_S, true>(occ) && setup_v2<T_IQ4_XS, true>(occ) &&
             setup_v2<T_Q4_K, true>(occ) && setup_v2<T_Q8_0, true>(occ) && setup_v2<T_Q2_0, false>(occ) &&
-            setup_v2<T_IQ4_NL, false>(occ) && setup_v2<T_Q4_K, false>(occ) && setup_v2<T_Q8_0, false>(occ)) {
+            setup_v2<T_IQ4_NL, false>(occ) && setup_v2<T_Q4_K, false>(occ) && setup_v2<T_Q8_0, false>(occ) &&
+            setup_v2<T_Q5_K, true>(occ) && setup_v2<T_Q5_K, false>(occ) && setup_v2<T_Q6_K, false>(occ)) {
             d.v2 = 1;
             d.v2_occ = occ;
         } else {
@@ -177,8 +178,8 @@ bool v1_gu_covered(int t) {
     return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS || t == T_IQ3_S || t == T_IQ4_XS;
 }
 bool v1_d_covered(int t) { return t == T_Q2_0 || t == T_IQ4_NL; }
-bool gu_covered(int t) { return v1_gu_covered(t) || t == T_Q4_K || t == T_Q8_0; }
-bool d_covered(int t) { return v1_d_covered(t) || t == T_Q4_K || t == T_Q8_0; }
+bool gu_covered(int t) { return v1_gu_covered(t) || t == T_Q4_K || t == T_Q5_K || t == T_Q8_0; }
+bool d_covered(int t) { return v1_d_covered(t) || t == T_Q4_K || t == T_Q5_K || t == T_Q6_K || t == T_Q8_0; }
 
 template <int T, bool GU, int TU = T>
 void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Tables& tb, const void* act,
@@ -206,9 +207,11 @@ void launch_v2(unsigned grid, const Batch& b, const NativeGeom& g, const Tables&
 }
 bool v2_gu_covered(int t) {
     return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS || t == T_IQ3_S || t == T_IQ4_XS ||
-           t == T_Q4_K || t == T_Q8_0;
+           t == T_Q4_K || t == T_Q5_K || t == T_Q8_0;
 }
-bool v2_d_covered(int t) { return t == T_Q2_0 || t == T_IQ4_NL || t == T_Q4_K || t == T_Q8_0; }
+bool v2_d_covered(int t) {
+    return t == T_Q2_0 || t == T_IQ4_NL || t == T_Q4_K || t == T_Q5_K || t == T_Q6_K || t == T_Q8_0;
+}
 bool shape_supported(int n_embd, int n_ff) {
     return (n_embd == 2560 && n_ff == 640) || (n_embd == 2048 && n_ff == 512);
 }
@@ -280,6 +283,14 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
                            g.gu_type, g.up_type, g.d_type, g.n_embd, g.n_ff);
         std::exit(1);
     }
+    if (g.gu_type == T_Q5_K || g.d_type == T_Q5_K) {   // V2<T_Q5_K>'s slots hold no bytes for a misaligned row
+        bool aligned = (g.gu_type != T_Q5_K || (g.gu_row % 16 == 0 && g.up_off % 16 == 0)) && (g.d_type != T_Q5_K || (g.d_row % 16 == 0 && g.down_off % 16 == 0));
+        for (int e = b.e0; e < b.e1; ++e) aligned = aligned && ((uintptr_t) b.blob[e - b.e0] & 15u) == 0;
+        if (!aligned) {
+            basalt::log::error("basalt", "prefill fused experts (native): a Q5_K expert is not 16-byte aligned");
+            std::exit(1);
+        }
+    }
     const cudaStream_t s = (cudaStream_t) stream;
     const Tables tb = tables(const_cast<void*>(scratch), n_expert);
     const int ww = pick_ww(n, n_expert);
@@ -306,6 +317,7 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
             case T_IQ3_S: launch_v2<T_IQ3_S, true>(gr, b, g, tb, xa, src, ha, nullptr, ctr, s); break;
             case T_IQ4_XS: launch_v2<T_IQ4_XS, true>(gr, b, g, tb, xa, src, ha, nullptr, ctr, s); break;
             case T_Q4_K: launch_v2<T_Q4_K, true>(gr, b, g, tb, xa, src, ha, nullptr, ctr, s); break;
+            case T_Q5_K: launch_v2<T_Q5_K, true>(gr, b, g, tb, xa, src, ha, nullptr, ctr, s); break;
             case T_Q8_0: launch_v2<T_Q8_0, true>(gr, b, g, tb, xa, src, ha, nullptr, ctr, s); break;
             default: launch_v2<T_IQ3_XXS, true>(gr, b, g, tb, xa, src, ha, nullptr, ctr, s); break;
         }
@@ -333,6 +345,8 @@ void experts_native(const Batch& b, const NativeGeom& g_in, int n_expert, int64_
         switch (g.d_type) {
             case T_Q2_0: launch_v2<T_Q2_0, false>(gr, b, g, tb, ha, src, nullptr, dm, ctr + 1, s, dm16); break;
             case T_Q4_K: launch_v2<T_Q4_K, false>(gr, b, g, tb, ha, src, nullptr, dm, ctr + 1, s, dm16); break;
+            case T_Q5_K: launch_v2<T_Q5_K, false>(gr, b, g, tb, ha, src, nullptr, dm, ctr + 1, s, dm16); break;
+            case T_Q6_K: launch_v2<T_Q6_K, false>(gr, b, g, tb, ha, src, nullptr, dm, ctr + 1, s, dm16); break;
             case T_Q8_0: launch_v2<T_Q8_0, false>(gr, b, g, tb, ha, src, nullptr, dm, ctr + 1, s, dm16); break;
             default: launch_v2<T_IQ4_NL, false>(gr, b, g, tb, ha, src, nullptr, dm, ctr + 1, s, dm16); break;
         }

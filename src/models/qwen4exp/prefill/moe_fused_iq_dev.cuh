@@ -239,11 +239,14 @@ __device__ __forceinline__ uint32_t ksign_nib(uint32_t s7, uint32_t hn) {
 // values 4t..4t+3, `hi` the values 16 + 4t.., and the scales of the sub-block's two halves (for Q4_K, `dw0` is d*sc
 // and `dw1` is -dmin*m).  For split super-blocks (IQ4_XS, Q4_K), `hro` is the super-block header offset in shared
 // memory and `ro` is the current half's qs offset (64 bytes, sub-blocks j = ib & 3).  For Q8_0, `ro` is a 64-value
-// pair of 34-byte blocks (sub-block ib & 1).
+// pair of 34-byte blocks (sub-block ib & 1).  Q5_K is Q4_K with a fifth bit per code: `h5` holds the lane's two words of the
+// super-block's 32 high-bit bytes (values 4t.. and 16 + 4t.. of every sub-block, sub-block ib's bit ib of each).  For Q6_K, `ro`
+// is a 128-value half of the super-block as v2_kernel lays it: 64 code bytes, 32 bytes of high bits (from Q6_HI) and the half's 8
+// scales (from Q6_SC), `ib` its sub-block (0..3) and `ds` the super-block's d.
 template <int WT>
 __device__ __forceinline__ void v2_dec(const uint8_t* sm, uint32_t ro, uint32_t hro, int ib, uint32_t t,
-                                       const uint32_t* grid, const uint32_t (&kv)[4], float ds, uint32_t& lo,
-                                       uint32_t& hi, float& dw0, float& dw1) {
+                                       const uint32_t* grid, const uint32_t (&kv)[4], const uint32_t (&h5)[2], float ds,
+                                       uint32_t& lo, uint32_t& hi, float& dw0, float& dw1) {
     const uint32_t l = t >> 1, hn = t & 1;   // the 8-value group of the 16 values, the entry's half of it
     if constexpr (WT == T_IQ3_XXS) {
         const uint32_t qa = sm[ro + 2 + 8 * ib + t], qb = sm[ro + 6 + 8 * ib + t];
@@ -288,7 +291,7 @@ __device__ __forceinline__ void v2_dec(const uint8_t* sm, uint32_t ro, uint32_t 
         const uint32_t sl = (sm[hro + 4 + (ib >> 1)] >> (4 * (ib & 1))) & 15u;
         const int ls = (int) (sl | (((sh >> (2 * ib)) & 3u) << 4)) - 32;
         dw0 = dw1 = ds * (float) ls;
-    } else if constexpr (WT == T_Q4_K) {
+    } else if constexpr (WT == T_Q4_K || WT == T_Q5_K) {
         const uint32_t j = (uint32_t) ib & 3u;
         const uint32_t qo = ro + 32 * (j >> 1);
         const uint32_t w0 = lds32_2a(sm, qo + 4 * t), w1 = lds32_2a(sm, qo + 16 + 4 * t);
@@ -298,6 +301,10 @@ __device__ __forceinline__ void v2_dec(const uint8_t* sm, uint32_t ro, uint32_t 
         } else {
             lo = w0 & 0x0F0F0F0Fu;
             hi = w1 & 0x0F0F0F0Fu;
+        }
+        if constexpr (WT == T_Q5_K) {
+            lo |= ((h5[0] >> ib) & 0x01010101u) << 4;
+            hi |= ((h5[1] >> ib) & 0x01010101u) << 4;
         }
         const uint32_t so = hro + 4;
         int sc, m;
@@ -310,6 +317,20 @@ __device__ __forceinline__ void v2_dec(const uint8_t* sm, uint32_t ro, uint32_t 
         }
         dw0 = half_at(lds16(sm, hro)) * (float) sc;
         dw1 = -half_at(lds16(sm, hro + 2)) * (float) m;
+    } else if constexpr (WT == T_Q6_K) {
+        const uint32_t j = (uint32_t) ib, qo = ro + 32 * (j & 1u), ho = ro + Q6_HI, sh = 4 * (j >> 1);
+        const uint32_t w0 = lds32_2a(sm, qo + 4 * t), w1 = lds32_2a(sm, qo + 16 + 4 * t);
+        const uint32_t h0 = lds32_2a(sm, ho + 4 * t), h1 = lds32_2a(sm, ho + 16 + 4 * t);
+        // codes 0..63 less 32, byte by byte: the set top bit keeps the borrows apart
+        auto six = [&](uint32_t w, uint32_t h) {
+            const uint32_t c = ((w >> sh) & 0x0F0F0F0Fu) | (((h >> (2 * j)) & 0x03030303u) << 4);
+            return ((c | 0x80808080u) - 0x20202020u) ^ 0x80808080u;
+        };
+        lo = six(w0, h0);
+        hi = six(w1, h1);
+        const uint32_t sc = lds16(sm, ro + Q6_SC + 2 * j);
+        dw0 = ds * (float) (int) (int8_t) (sc & 255u);
+        dw1 = ds * (float) (int) (int8_t) (sc >> 8);
     } else if constexpr (WT == T_Q8_0) {
         const uint32_t bo = ro + 34 * ((uint32_t) ib & 1u);
         lo = lds32_2a(sm, bo + 2 + 4 * t);
