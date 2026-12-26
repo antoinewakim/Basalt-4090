@@ -192,14 +192,14 @@ void pool_case(int gh, int gw, int pool) {
     cudaFree(dx), cudaFree(dw), cudaFree(db), cudaFree(dat), cudaFree(dy);
 }
 
-// launch_mx8's planes through the product the encoder gives them to: against a matrix of ones on the diagonal it returns the rows
+// launch_mx8's planes through the product the encoder gives them to: against a diagonal matrix it returns the rows
 // themselves, in the format the card's tensor cores read (int8 codes below compute capability 10.0, E4M3 ones above).
 void planes_case() {
     constexpr int W = 1536, rows = 64;
     std::vector<uint8_t> one((size_t) W * (W / 128) * 132, 0);   // block_mxfp8: 4 UE8M0 scales, then 128 E4M3 codes
     for (int r = 0; r < W; ++r) {
-        for (int b = 0; b < W / 128; ++b) std::memset(one.data() + ((size_t) r * (W / 128) + b) * 132, 127, 4);
-        one[((size_t) r * (W / 128) + r / 128) * 132 + 4 + r % 128] = 0x38;   // 1.0
+        for (int b = 0; b < W / 128; ++b) std::memset(one.data() + ((size_t) r * (W / 128) + b) * 132, 118, 4);   // 2^-9
+        one[((size_t) r * (W / 128) + r / 128) * 132 + 4 + r % 128] = 0x7E;   // 448, a block's largest value: 448 / 512 in all
     }
     std::mt19937 rng(7);
     std::normal_distribution<float> dist(0.f, 1.f);
@@ -213,7 +213,7 @@ void planes_case() {
         basalt::prefill::mxfp8::dense(&out, 1, W, act, rows, false, nullptr);
         const auto got = download(y, x.size());
         double e = 0.0, n = 0.0;
-        for (size_t i = 0; i < x.size(); ++i) e += (got[i] - x[i]) * (got[i] - x[i]), n += x[i] * x[i];
+        for (size_t i = 0; i < x.size(); ++i) e += std::pow(got[i] - 0.875 * x[i], 2), n += std::pow(0.875 * x[i], 2);
         std::printf("the encoder's planes read back by its product: relative error %.4f\n", std::sqrt(e / n));
         check(std::sqrt(e / n) < 0.05, "the encoder writes its activations as the product reads them");
     }
