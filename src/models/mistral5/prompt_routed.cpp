@@ -29,7 +29,9 @@ bool PromptPath::routed_read(int rows) const {
 bool PromptPath::routed_buffers(int rows) {
     if (rows <= ro_rows_) return true;
     const Geometry& g = m_.geo();
-    const size_t R = rows <= kRoutedOnlyRows / 4 ? kRoutedOnlyRows / 4 : kRoutedOnlyRows;
+    size_t R = kRoutedOnlyRows / 6;
+    while (R < (size_t) rows) R *= 2;
+    R = std::min(R, (size_t) kRoutedOnlyRows);
     for (void* p : {(void*) ids_h_, (void*) lat_h_, (void*) cpu_out_, (void*) cpu_dst_})
         if (p) cudaFreeHost(p);
     if (ids_d_) cudaFree(ids_d_);
@@ -40,14 +42,14 @@ bool PromptPath::routed_buffers(int rows) {
         cudaHostAlloc((void**) &cpu_out_, (size_t) kCpuPairs * g.n_latent * 4, cudaHostAllocDefault) != cudaSuccess ||
         cudaHostAlloc((void**) &cpu_dst_, (size_t) kCpuPairs * 4, cudaHostAllocDefault) != cudaSuccess ||
         cudaMalloc((void**) &ids_d_, R * g.n_used * 4) != cudaSuccess ||
-        !(acts_ = (uint8_t*) platform::alloc_aligned(R * bk::cpu::kNativeActBytes, 64))) {
+        !(acts_ = (uint8_t*) platform::alloc_aligned(std::min(R, (size_t) kCpuPairs) * bk::cpu::kNativeActBytes, 64))) {
         cudaGetLastError();
         no_routed_ = true;   // what did allocate goes with the prompt path
         basalt::log::warn("basalt mistral5", "no room for the buffers of short prompt reads: they copy in every expert off the card");
         return false;
     }
     job_of_.assign((size_t) g.n_expert, -1);
-    quant_.assign(R, 0);
+    act_of_.assign(R, -1);
     jobs_.reserve((size_t) g.n_expert);
     cnt_.assign((size_t) g.n_expert, 0);
     ahead_on_.assign((size_t) g.n_moe, 0);
@@ -192,7 +194,8 @@ void PromptPath::routed_experts(int l, const float* lat, const int32_t* ids, int
     const int32_t* card_ids = ids;
     if (share) {
         jobs_.clear();
-        std::fill(quant_.begin(), quant_.begin() + rows, 0);
+        for (int32_t r : act_rows_) act_of_[(size_t) r] = -1;
+        act_rows_.clear();
         for (int i = 0; i < n; ++i) {
             const int e = ids_h_[i];
             if (e < 0 || e >= NE || job_of_[(size_t) e] < 0) continue;
@@ -204,10 +207,14 @@ void PromptPath::routed_experts(int l, const float* lat, const int32_t* ids, int
             }
             bk::cpu::ExpertJobMulti& job = jobs_[(size_t) j];
             const int r = i / g.n_used;
-            job.nact[job.nt] = acts_ + (size_t) r * bk::cpu::kNativeActBytes;
+            int32_t& at = act_of_[(size_t) r];
+            if (at < 0) {
+                at = (int32_t) act_rows_.size();
+                act_rows_.push_back(r);
+            }
+            job.nact[job.nt] = acts_ + (size_t) at * bk::cpu::kNativeActBytes;
             job.out[job.nt++] = cpu_out_ + (size_t) cpu_n_ * LT;
             cpu_dst_[(size_t) cpu_n_++] = i;
-            quant_[(size_t) r] = 1;
             ids_h_[i] = -1;   // the card leaves the pair out
         }
         for (int e = 0; e < NE; ++e)
@@ -217,11 +224,10 @@ void PromptPath::routed_experts(int l, const float* lat, const int32_t* ids, int
         ro_cpu_pairs_ += (uint64_t) cpu_n_;
         const bk::cpu::NativeFmt* f = &tier->fmt(l);
         bk::cpu::ExpertPool* pool = tier->pool();
-        cpu_fut_ = std::async(std::launch::async, [this, f, pool, rows, LT] {
+        cpu_fut_ = std::async(std::launch::async, [this, f, pool, LT] {
             const auto t0 = std::chrono::steady_clock::now();
-            for (int r = 0; r < rows; ++r)
-                if (quant_[(size_t) r])
-                    bk::cpu::native_quant_act(*f, lat_h_ + (size_t) r * LT, acts_ + (size_t) r * bk::cpu::kNativeActBytes);
+            for (size_t i = 0; i < act_rows_.size(); ++i)
+                bk::cpu::native_quant_act(*f, lat_h_ + (size_t) act_rows_[i] * LT, acts_ + i * bk::cpu::kNativeActBytes);
             pool->run_split_multi_native(*f, jobs_.data(), (int) jobs_.size());
             cpu_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         });

@@ -1,6 +1,7 @@
 // src/models/mistral5/session_prompt.cpp - a Mistral 5 session's prompt: its chunks, a picture's encoding and its rows.
 #include "models/mistral5/session_internal.hpp"
 
+#include "basalt/core/diag.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -140,7 +141,7 @@ bool Session::prompt_end(std::string& err) { return m_.tp2() ? tp_prompt_->end(e
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in experts the card lacks before their
 // products (every one of them in a long read or beside a second card), so with experts off the card from kCopiedFrom.
 int Session::chunk_from() const {
-    constexpr int kCopiedFrom = 320;
+    static const int kCopiedFrom = (int) core::exp_flag("chunk_from", 128);
     return m_.experts_off() ? kCopiedFrom : 2 * kRows;
 }
 

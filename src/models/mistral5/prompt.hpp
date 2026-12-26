@@ -116,7 +116,7 @@ public:
     void hold(bool h) { hold_ = h; }
     // Routed-only staging: a read of at most kRoutedOnlyRows rows copies in only the experts off the card its rows route to,
     // once each layer's routing is known, instead of every expert off the card ahead of it.
-    static constexpr int kRoutedOnlyRows = 8192;
+    static constexpr int kRoutedOnlyRows = 12288;
     /// The CPU's share of a routed-only read, after experts() and before the rows are combined, into `out` (row r * k + slot).
     void cpu_merge(float* out, cudaStream_t st);
     /// While one lives, a routed-only read's CPU share runs on at most kReadWorkers workers.
@@ -300,7 +300,7 @@ private:
     int32_t *ids_h_ = nullptr, *ids_d_ = nullptr; // [ro_rows_ * n_used] pinned: the choices; device: the card's share
     float *lat_h_ = nullptr, *cpu_out_ = nullptr; // pinned [ro_rows_][n_latent]; [kCpuPairs][n_latent] the CPU's rows
     int32_t* cpu_dst_ = nullptr;                  // pinned [kCpuPairs] the pair each of them belongs to
-    uint8_t* acts_ = nullptr;                     // [ro_rows_][kNativeActBytes] the rows' CPU activations
+    uint8_t* acts_ = nullptr;                     // [min(ro_rows_, kCpuPairs)][kNativeActBytes] the CPU activations of the rows act_rows_
     int ro_rows_ = 0;                             // the longest read these buffers take
     std::vector<int32_t> cnt_, job_of_, by_cost_;
     // Ahead of a layer's routing, while the layer before it computes: the off-card experts the reads so far used most go into its
@@ -313,7 +313,7 @@ private:
     int idle_from_ = -1;                          // the layer whose copies the first one is behind
     uint64_t ro_ahead_ = 0;
     static constexpr float kIdleRows = 800, kIdlePart = 0.85f;
-    std::vector<char> quant_;
+    std::vector<int32_t> act_of_, act_rows_;      // [row] its place among them, -1 without one; the rows there
     std::vector<basalt::kernels::cpu::ExpertJobMulti> jobs_;
     std::future<void> cpu_fut_;
     bool cpu_pending_ = false;
