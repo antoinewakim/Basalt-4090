@@ -1,148 +1,100 @@
 # Basalt-4090
 
 **An unofficial fork of [Basalt](https://github.com/jesdga95/basalt) 0.11.0, by way of
-[Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), tuned for the NVIDIA GeForce RTX 4090.** One 24 GB card and 64 GB of RAM run
+[Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada), tuned for one card: the NVIDIA GeForce RTX 4090.** With 24 GB of VRAM and 64 GB
+of RAM it runs
 
 - **Qwen3.8-Flash-Next**, a 125B mixture-of-experts model,
-- **Muse Glimmer 1.5 30B**, Meta's dense model, and
-- **Mistral 5 Nano**, a 95B mixture-of-experts model,
+- **Mistral 5 Nano**, a 95B mixture-of-experts model with a context of 1 million tokens, and
+- **Muse Glimmer 1.5 30B**, Meta's dense model,
 
-behind an OpenAI- and Anthropic-compatible API, with a web page to chat in.
+behind an OpenAI- and Anthropic-compatible API, with a web page to chat in. All three read pictures.
 
-Official Basalt targets the RTX 50-series (Blackwell). Basalt-Ada brought it to the 40-series (Ada Lovelace, `sm_89`). This fork rewrites
-the parts that hold a 4090 back. It is not affiliated with or endorsed by Basalt, Basalt-Ada, NVIDIA, Qwen, Meta or Mistral AI. **Please report
-problems with this fork here, not to them.**
+<img alt="The Basalt-4090 page with Mistral 5 Nano: 390.7 tokens per second at that moment, 216.6 on average over 35 requests, in a chat of 107,040 tokens" src="docs/assets/speed/page-mistral-5-nano.webp" width="860">
 
-| | Status |
-|---|---|
-| RTX 4090 (24 GB) | **Developed, tuned and tested on this card** |
-| Other RTX 40-series cards | Use [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). This fork should run but is untested there, and with 16 GB of VRAM (simulated) its decode is no faster |
-| RTX 50-series | Use [official Basalt](https://github.com/jesdga95/basalt) |
-| RTX 30-series and older, AMD, Intel | Not supported. [Strata](https://github.com/Niko1221/Strata) supports many of these |
-| Qwen3.8-Flash-Next, GSQ-RCO IQ3_XXS | **Tested** |
-| Its other IQ packs, IQ3_S among them | Should work, untested as whole packs. A third of the IQ3_XXS pack's layers are IQ3_S already |
-| Muse Glimmer 1.5 30B, NVFP4 | **Tested** |
-| Mistral 5 Nano Preview, MXFP4 | **Tested** |
-| Qwen4-35B-A3B | Should run on Flash-Next's code; not tuned or tested yet. Hopefully next |
-| Basalt's other models | Not built into this release. Use Basalt-Ada |
+*Mistral 5 Nano in daily use: 216.6 tokens/s on average over 35 requests, the last of them in a chat of 107,000 tokens.*
+
+It is not affiliated with or endorsed by Basalt, Basalt-Ada, NVIDIA, Qwen, Meta or Mistral AI. **Please report problems with this fork
+here, not to them.**
 
 ## Speed
 
-RTX 4090, Ryzen 9 7950X, 64 GB RAM, Windows 11. **Basalt-Ada** is the best of its versions 0.10.0 and 0.11.0 for
-Flash-Next, its code of 25 December 2026 (`7b1d1064f`) for Muse Glimmer and of 26 December (`9cee10da1`) for Mistral 5 Nano. The later
-one took over this fork's Muse Glimmer and Flash-Next prompt kernels, so today's Basalt-Ada is faster on those two than their tables say.
-
-### Qwen3.8-Flash-Next (125B, GSQ-RCO IQ3_XXS, 256K context)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-flash-next-dark.svg">
-  <img alt="Flash-Next: a real chat writes at 194 tokens per second against 165, a new 32K prompt is read at 7,691 against 5,908" src="docs/assets/speed/speed-flash-next-light.svg" width="860">
-</picture>
-
-| Tokens per second | Basalt-Ada | Basalt-4090 | Gain |
-|---|---:|---:|---:|
-| **Decode**, real chat, 2K | 165 | **194** | +17% |
-| Decode, real chat, 90K | 150 | **177** | +18% |
-| Decode, conversation | 167 | **211** | +26% |
-| Decode, prose | 165 | **186** | +13% |
-| Decode, JSON list | 337 | **404** | +20% |
-| **Prefill**, 500 tokens | 907 | **1,068** | +18% |
-| Prefill, 2K | 2,340 | **2,973** | +27% |
-| Prefill, 8K | 5,108 | **6,491** | +27% |
-| Prefill, 32K | 5,908 | **7,691** | +30% |
-| Prefill, 90K | 7,256 | **9,142** | +26% |
-
-**In daily use expect about 175 to 195 tokens/s.** The first minutes after a start can be slower.
-
-### Muse Glimmer 1.5 (30B, NVFP4, 128K context, all of it on the card)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-muse-glimmer-dark.svg">
-  <img alt="Muse Glimmer: conversation at 168 tokens per second against 164, an 8K prompt is read at 5,066 against 2,785" src="docs/assets/speed/speed-muse-glimmer-light.svg" width="860">
-</picture>
-
-| Tokens per second | Basalt-Ada | Basalt-4090 | Gain |
-|---|---:|---:|---:|
-| **Decode**, real chat | 144 | **152** | +6% |
-| Decode, conversation | 164 | **168** | +2% |
-| Decode, prose | 119 | **126** | +6% |
-| Decode, JSON list | 967 | **1,047** | +8% |
-| **Prefill**, 512 tokens | 2,344 | **3,630** | +55% |
-| Prefill, 2K | 2,616 | **4,491** | +72% |
-| Prefill, 8K | 2,785 | **5,066** | +82% |
-| Prefill, 32K | 2,597 | **4,747** | +83% |
-| Prefill, 64K | 2,345 | **4,291** | +83% |
-| Prefill, 120K | 1,932 | **3,606** | +87% |
-
-**In daily use expect about 130 to 160 tokens/s.** The JSON list is a best case.
+Tokens per second on an RTX 4090 with a Ryzen 9 7950X, 64 GB RAM and Windows 11. Decode is writing, prefill is reading a new prompt.
 
 ### Mistral 5 Nano (95B, MXFP4, 1M context)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-mistral-5-nano-dark.svg">
-  <img alt="Mistral 5 Nano: conversation at 208 tokens per second against 162, a 4K prompt is read at 4,376 against 2,152" src="docs/assets/speed/speed-mistral-5-nano-light.svg" width="860">
+  <img alt="Mistral 5 Nano in tokens per second. Decode: conversation 208, prose 219, a long JSON list 1,083. Prefill: 1K tokens 1,688, 4K 4,376, 8K 6,101, 16K 8,891, 64K 10,065" src="docs/assets/speed/speed-mistral-5-nano-light.svg" width="860">
 </picture>
 
-| Tokens per second | Basalt-Ada | Basalt-4090 | Gain |
-|---|---:|---:|---:|
-| **Decode**, conversation | 162 | **208** | +28% |
-| Decode, prose | 164 | **219** | +34% |
-| Decode, JSON list | 533 | **1,083** | +103% |
-| **Prefill**, 1K tokens | 549 | **1,688** | +207% |
-| Prefill, 4K | 2,152 | **4,376** | +103% |
-| Prefill, 8K | 4,015 | **6,101** | +52% |
-| Prefill, 16K | 6,872 | **8,891** | +29% |
-| Prefill, 64K | 8,216 | **10,065** | +23% |
+A long chat stays quick. Eight facts were hidden in each of these texts, and all were found:
 
-Single replies, two rounds, measured with a 128K context; the 1M one writes as fast. The JSON list is a best case. The start file gives it
-its whole context of **1 million tokens**, and a long chat stays quick (one text each, every one of 8 facts hidden in it found):
+| Text | First word | Prefill | Decode | Facts found |
+|---|---:|---:|---:|---:|
+| 120K tokens | 12 s | 10,190 | 190 | 8 of 8 |
+| 252K | 26 s | 9,780 | 192 | 8 of 8 |
+| 504K | 59 s | 8,540 | 181 | 8 of 8 |
+| 1,009K | 190 s | 5,310 | 149 | 8 of 8 |
 
-| Text | First word | Read at | Writes at |
-|---|---:|---:|---:|
-| 120K tokens | 12 s | 10,190 tokens/s | 190 tokens/s |
-| 252K | 26 s | 9,780 | 192 |
-| 504K | 59 s | 8,540 | 181 |
-| 1,009K | 190 s | 5,310 | 149 |
+### Qwen3.8-Flash-Next (125B, GSQ-RCO IQ3_XXS, 256K context)
 
-### Screenshots
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-flash-next-dark.svg">
+  <img alt="Flash-Next in tokens per second. Decode: real chat 194 at 2K and 177 at 90K, conversation 211, prose 186, a long JSON list 404. Prefill: 500 tokens 1,068, 2K 2,973, 8K 6,491, 32K 7,691, 90K 9,142" src="docs/assets/speed/speed-flash-next-light.svg" width="860">
+</picture>
 
-Taken after the replies, not at a peak: six ordinary questions and one 30K-token text.
+In daily use expect about 175 to 195 tokens/s. The first minutes after a start can be slower.
 
-Flash-Next, 193 tokens/s on average:
+### Muse Glimmer 1.5 (30B, NVFP4, 128K context)
 
-<img alt="The Basalt-4090 page with Flash-Next: average decode 193.4 tokens per second over seven requests, last prompt 32,269 tokens in 5.29 seconds" src="docs/assets/speed/page-flash-next.webp" width="860">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-muse-glimmer-dark.svg">
+  <img alt="Muse Glimmer in tokens per second. Decode: real chat 152, conversation 168, prose 126, a long JSON list 1,047. Prefill: 512 tokens 3,630, 2K 4,491, 8K 5,066, 32K 4,747, 64K 4,291, 120K 3,606" src="docs/assets/speed/speed-muse-glimmer-light.svg" width="860">
+</picture>
 
-Muse Glimmer, 133 tokens/s on average:
+In daily use expect about 130 to 160 tokens/s. All of it fits on the card.
 
-<img alt="The Basalt-4090 page with Muse Glimmer: average decode 133.3 tokens per second over seven requests, last prompt 30,377 tokens in 6.12 seconds" src="docs/assets/speed/page-muse-glimmer.webp" width="860">
-
-How it was measured, every run and each Basalt-Ada version: [docs/rtx-4090.md](docs/rtx-4090.md#measured).
+The JSON lists are a best case: the engine guesses most of such text ahead. Flash-Next and Muse Glimmer were measured with release 4090.3;
+checked again, this version is as fast. Every run and the method: [docs/rtx-4090.md](docs/rtx-4090.md#measured).
 
 ## Quality
 
-Speed work must not change answers. The models scored the same texts, word by word:
+Speed work must not change answers, and no weights were made smaller for it. The models scored the same texts word by word. KLD measures how
+far two predictions are apart; 0 is identical.
 
-- **Flash-Next:** replies differ from release 4090.2's by a KLD of 0.0007 (conversation), 0.0013 (prose) and 0.00001 (structured). Nine
-  documents after prompts of 1K to 6K tokens move by 0.001 to 0.017 and are predicted equally well; 4090.2 moves as much against itself
-  when the CPU and the GPU split its experts another way.
-- **Muse Glimmer 1.5:** its new 8-bit prompt path is as close to a full-precision reading as the 4-bit path it replaces (median KLD
-  0.0015 against 0.0014), and the new writing path gives the old one's predictions (0.00005).
+| Model | Compared | KLD | Noise of the test itself |
+|---|---|---:|---:|
+| Flash-Next | this version with 4090.3's kernels, ten documents | 0.012 | 0.011 |
+| Mistral 5 Nano | a prompt read at once with the same prompt read word by word | 0.090 | 0.095 |
+| Muse Glimmer | this version with a full-precision reading, 24 chats | 0.0095 (4090.3: 0.0092) | ± 0.0004 |
 
-- **Mistral 5 Nano:** what it predicts after a prompt is as close to reading that prompt word by word as in Basalt-Ada (KLD 0.090 against
-  0.100; two such word by word readings differ by 0.095). Every fact hidden in texts of 5K to 1,009K tokens was found.
+How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](docs/rtx-4090.md#quality).
 
-The figures for the first two compare release 4090.3 with what came before it. This version answers like 4090.3: on ten documents Flash-Next
-differs from it by a KLD of 0.012, as much as 4090.3 from itself (0.011), and Muse Glimmer's predictions are the same to the last digit.
+## What works
 
-No weights were made smaller for speed. The method and the limits of these figures: [docs/rtx-4090.md](docs/rtx-4090.md#quality).
+| | Status |
+|---|---|
+| RTX 4090 (24 GB) | **Developed, tuned and tested on this card** |
+| Qwen3.8-Flash-Next, GSQ-RCO IQ3_XXS | **Tested** |
+| Its other IQ packs, IQ3_S among them | Should work, untested as whole packs. A third of the IQ3_XXS pack's layers are IQ3_S already |
+| Mistral 5 Nano Preview, MXFP4 | **Tested** |
+| Muse Glimmer 1.5 30B, NVFP4 | **Tested** |
+| Qwen4-35B-A3B | Runs on Flash-Next's code; not tuned yet. Hopefully next |
+| Basalt's other models, other RTX 40-series cards | Use [Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) |
+| RTX 50-series | Use [official Basalt](https://github.com/jesdga95/basalt) |
+| RTX 30-series and older, AMD, Intel | Not supported. [Strata](https://github.com/Niko1221/Strata) supports many of these |
 
 ## What you need
 
 - **GPU:** RTX 4090 with a current NVIDIA driver (R580 or newer).
-- **RAM:** 64 GB for Flash-Next. With 32 GB it reads part of the model from the SSD: about 84 tokens/s in a chat instead of 193, and much
-  slower prefill (simulated on the test PC). Muse Glimmer fits on the card; 16 GB should do. Mistral 5 Nano needs 64 GB with about 51 GB
-  of it free when it starts: close other programs first, or it runs much slower.
-- **Disk:** an NVMe SSD with 80 GB for Flash-Next, 60 GB for Mistral 5 Nano or 18 GB for Muse Glimmer.
+- **RAM and disk** (an NVMe SSD):
+
+  | Model | RAM | Disk |
+  |---|---|---:|
+  | Mistral 5 Nano | 64 GB, about 51 GB of it free at the start. With less free it runs much slower | 59 GB |
+  | Flash-Next | 64 GB. With 32 GB a long prompt takes 10 seconds and more | 80 to 88 GB |
+  | Muse Glimmer | 16 GB should do | 18 GB |
 - **Windows** 10 (1903+) or 11, x64. Linux should build too, but is untested here.
 - **[CUDA Toolkit 13](https://developer.nvidia.com/cuda-downloads).**
 - **[Python](https://www.python.org/downloads/) 3.12, 3.13 or 3.14** (or [uv](https://docs.astral.sh/uv/), which brings its own).
@@ -151,12 +103,12 @@ No weights were made smaller for speed. The method and the limits of these figur
 ## Install
 
 1. **Download** the Windows zip from [Releases](../../releases/latest) and extract it to a short path such as `C:\basalt-4090`.
-   (Or [build it](#build-from-source).)
-2. **Put a model** in its `models` folder, or keep your models elsewhere: the start file asks for the folder when there is none in `models`.
-   - **Muse Glimmer 1.5 30B**, 18 GB: `Muse-Glimmer-1.5-30B-NVFP4.basalt` from
-     [jesdga/Muse-Glimmer-1.5-Basalt](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt).
+   (Or [build it](#build-from-source).) Mistral 5 Nano needs release 4090.4 or newer.
+2. **Get a model:**
    - **Mistral 5 Nano Preview**, 59 GB: `Mistral-5-Nano-Preview-MXFP4.basalt` from
      [jesdga/Mistral-5-Nano-Basalt](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt).
+   - **Muse Glimmer 1.5 30B**, 18 GB: `Muse-Glimmer-1.5-30B-NVFP4.basalt` from
+     [jesdga/Muse-Glimmer-1.5-Basalt](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt).
    - **Qwen3.8-Flash-Next**, ready-made, 88 GB: an IQ pack from
      [jesdga/Qwen3.8-Flash-Next-Basalt](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt). Its quantization differs from the one
      measured above. Not the NVFP4 pack: its experts do not fit 64 GB.
@@ -166,8 +118,8 @@ No weights were made smaller for speed. The method and the limits of these figur
      ```bat
      convert-flash-next.bat "D:\models\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf" "D:\models\mmproj-Qwen3.8-Flash-Next-BF16.gguf"
      ```
-3. **Double-click `start-basalt.bat`** and pick a model. The first start installs the Python packages (about 100 MB). You can also drop a
-   `.basalt` file on it.
+3. **Double-click `start-basalt.bat`** and pick the model. The first start installs the Python packages (about 100 MB). Models in the
+   `models` folder beside it are found; otherwise it asks once where yours are. You can also drop a `.basalt` file on it.
 
 When it says `loaded`, open <http://127.0.0.1:8080>. Programs connect to `http://127.0.0.1:8080/v1`. Close the window to stop it.
 
@@ -175,7 +127,6 @@ When it says `loaded`, open <http://127.0.0.1:8080>. Programs connect to `http:/
 
 `start-basalt.bat` picks settings for your model and keeps them in `settings\MODEL.json`. To change them, click the **cogwheel** on Basalt's
 page (or open the file in Notepad), save, close Basalt and start it again. Delete the file to get the automatic settings back.
-Mistral 5 Nano reads its image encoder from the SSD when you send a picture, about one to two seconds, so pictures cost its chats no RAM.
 
 **Fewer refusals (Flash-Next, optional):** if you have a control vector made for it (a small `.gguf`), put it beside the model. The start
 file then lists the model a second time, right below itself, as "abliterated". The vector is not part of this download.
@@ -189,8 +140,19 @@ Flags win over the file: `start-basalt.bat MODEL.basalt --port 8081`. All settin
 | `The CUDA 13 libraries were not found` | Install the CUDA Toolkit 13 and start again |
 | `no kernel image is available` | The card is not an RTX 40-series |
 | It runs out of memory | Close other programs, games and engines, or add `--max-context 65536` |
-| It is much slower than above | Check that nothing else uses the GPU, and that the start log shows 0% of the experts on `file (SSD)` |
+| It is much slower than above | Check that nothing else uses the GPU or most of the RAM, and that the start log shows 0% of the experts on `file (SSD)` |
 | Something else | Run `bin\basalt.exe doctor`: it names what is missing |
+
+## What this fork changes
+
+The short version; each with its measured effect in [docs/rtx-4090.md](docs/rtx-4090.md#what-changed).
+
+- **Prompts on the INT8 tensor cores.** The 4090 lacks the 50-series' FP4 and FP8 cores, and its FP16 with FP32 sums is four times slower than
+  INT8. Muse Glimmer's and Mistral's prompt products run as INT8 with exact sums, Flash-Next's dense ones with FP16 sums.
+- **Experts between card, RAM and CPU.** The card's cache keeps learning also where Windows does not let RAM be pinned, short prompts share
+  their experts between CPU and PCIe so that both finish together, and the answer starts before the cache is refilled.
+- **Decode kernels bound by the card's memory,** not by its cores, and drafts kept only while they pay.
+- **Flash-Next's n-gram table** in the RAM no program uses, **Mistral's image encoder** streamed from the SSD only while it reads a picture.
 
 ## Build from source
 
@@ -201,15 +163,17 @@ git clone https://github.com/antoinewakim/Basalt-4090 && cd Basalt-4090
 build-4090.bat
 ```
 
-Clone to a short path: a long one breaks the CUDA compiler on Windows. It builds Flash-Next (with Qwen4-35B-A3B), Muse Glimmer and Mistral 5 Nano.
+Clone to a short path: a long one breaks the CUDA compiler on Windows. It builds the models above.
 
 ## Known limits
 
 - **Tested on one PC.** It adapts to the card's free memory, the RAM, the processor and the PCIe link, but other machines are untried.
-- **A new prompt is read slower the first time,** above all in the first quarter minute after a start: Flash-Next looks up 16 rows of a 27 GB
+- **Loading a big model can freeze the desktop for a moment,** while tens of gigabytes of RAM are filled and pinned.
+- **Flash-Next reads a new prompt slower the first time,** above all in the first quarter minute after a start: it looks up 16 rows of a 27 GB
   table for every token, from the SSD until free RAM holds most of it.
-- **Some of Basalt's GPU tests do not pass on Ada,** here as in Basalt-Ada. [Which, and why](docs/rtx-4090.md#tests).
-- The other pages in [docs](docs) are Basalt's own. They describe the RTX 50-series version, and models this release does not build.
+- **Some of Basalt's GPU tests do not pass on 40-series cards.** [Which, and why](docs/rtx-4090.md#tests).
+- Apart from [rtx-4090.md](docs/rtx-4090.md), the pages in [docs](docs) are Basalt's and Basalt-Ada's own. They also describe other cards, and
+  models this release does not build.
 
 ## Contributors
 

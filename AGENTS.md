@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Basalt-Ada runs local inference on NVIDIA Ada Lovelace (`sm_89`) GPUs on Linux and Windows x64.
+Basalt-4090 is a fork of Basalt, by way of Basalt-Ada, tuned for one card: the NVIDIA RTX 4090 (`sm_89`), on Windows x64.
 Build and test with `-DCMAKE_CUDA_ARCHITECTURES=89`. The main GPU must be Ada. Mixture-of-experts models
 can also use system RAM and peer GPUs. The optional `-DPEER_AMPERE=ON` enables Ampere peer expert tiers only.
 
