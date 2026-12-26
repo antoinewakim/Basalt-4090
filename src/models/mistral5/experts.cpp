@@ -2,6 +2,7 @@
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/experts_learn.hpp"
 
+#include "basalt/core/diag.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -17,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -322,6 +324,23 @@ struct TierExperts::Impl {
         return true;
     }
 
+    // --exp route_dump=1: every decode window's choices to route_dump.bin in the working folder, for a cache policy tried off the card
+    // (tools/route_sim.py): int32 rows, int32 rows its session kept, then int16 [layer][rows][k].
+    void dump_routes() const {
+        static std::FILE* const f = basalt::core::exp_flag("route_dump", 0) != 0 ? std::fopen("route_dump.bin", "wb") : nullptr;
+        if (!f) return;
+        int32_t head[2] = {log_rows, 0};
+        for (int r = 0; r < log_rows; ++r) head[1] += row_kept[(size_t) r] != 0;
+        std::fwrite(head, sizeof head, 1, f);
+        std::vector<int16_t> row((size_t) log_rows * k);
+        for (int l = 0; l < learn_layers; ++l) {
+            const int32_t* const ids = h_log + (size_t) l * log_stride(log_rows);
+            for (size_t i = 0; i < row.size(); ++i) row[i] = (int16_t) ids[i];
+            std::fwrite(row.data(), 2, row.size(), f);
+        }
+        std::fflush(f);
+    }
+
     // The pending window's choices through the tier's lookups and promotions (their copies wait for the next window's
     // merges, issue_copies). With file-backed refills (`reads_open`), each layer fences on its merge group before
     // lookup() can overwrite a victim RAM slot in place, and the final async read finishes before returning so
@@ -334,6 +353,7 @@ struct TierExperts::Impl {
             return false;
         }
         const int n = log_rows * k;
+        dump_routes();
         const bool refill = tier->reads_open();
         tier->begin_token(log_rows);
         int nu = 0;

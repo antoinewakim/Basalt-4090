@@ -37,9 +37,11 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   synthetic rows the copy put one 9.3 further below the best than it is, its own error and the best row's together. Five seeded requests of 600
   tokens gave the whole head's tokens.
 - **Prompt:** the MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32
-  values); the experts run grouped by expert against their MXFP4 bytes in place, with the same MXFP8 activations. Below compute
-  capability 10.0 each 32 inputs of an expert's product sum in FP16, the weights halved so that no sum can overflow, and those
-  sums add up in FP32: within 2.3e-4 of the summed magnitudes of a double reference. The few pairs of a short read that the CPU
+  values); the experts run grouped by expert against their MXFP4 bytes in place, with the same activations. Below compute capability
+  10.0, whose tensor cores take no block scales, both run on the int8 ones: the activations are int8 codes under the same power-of-two
+  scale per 32 values, an expert's weight doubled is exact as int8, and an MXFP8 weight's value is rounded once to int8. Each 32 inputs
+  sum exactly, and those sums, times both scales, add up in FP32. On random inputs a product is then 0.8 to 1.8% from exact inputs'
+  where E4M3 activations leave 2.7%; what it does to the model's answers is not measured yet. The few pairs of a short read that the CPU
   computes are the exception ([Routed reads](#routed-reads)). A read of 32 rows or
   fewer runs as decode windows. A prompt chunk's DeltaProduct scan sums a row's dot products of the state in a different order from a window's scan (all of
   a row's dots together, the steps' coupling from the rows' inner products), so a prompt's states and a window's differ in the last
