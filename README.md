@@ -25,17 +25,17 @@ Tokens per second on an RTX 4090 with a Ryzen 9 7950X, 64 GB RAM and Windows 11.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-mistral-5-nano-dark.svg">
-  <img alt="Mistral 5 Nano in tokens per second. Decode: conversation 208, prose 219, a long JSON list 1,083. Prefill: 1K tokens 1,688, 4K 4,376, 8K 6,101, 16K 8,891, 64K 10,065" src="docs/assets/speed/speed-mistral-5-nano-light.svg" width="860">
+  <img alt="Mistral 5 Nano in tokens per second. Decode: conversation 205, prose 212, a long JSON list 998. Prefill: 1K tokens 1,628, 4K 4,495, 8K 6,308, 16K 9,090, 64K 10,661" src="docs/assets/speed/speed-mistral-5-nano-light.svg" width="860">
 </picture>
 
 A long chat stays quick. Eight facts were hidden in each of these texts, and all were found:
 
 | Text | First word | Prefill | Decode | Facts found |
 |---|---:|---:|---:|---:|
-| 120K tokens | 12 s | 10,190 | 190 | 8 of 8 |
+| 120K tokens | 12 s | 10,130 | 195 | 8 of 8 |
 | 254K | 26 s | 9,740 | 217 | 8 of 8 |
-| 509K | 60 s | 8,520 | 200 | 8 of 8 |
-| 1,019K | 201 s | 5,070 | 178 | 8 of 8 |
+| 509K | 60 s | 8,560 | 191 | 8 of 8 |
+| 1,019K | 204 s | 5,000 | 161 | 8 of 8 |
 
 ### Qwen3.8-Flash-Next (125B, GSQ-RCO IQ3_XXS, 256K context)
 
@@ -152,6 +152,7 @@ The short version; each with its measured effect in [docs/rtx-4090.md](docs/rtx-
 - **Experts between card, RAM and CPU.** The card's cache keeps learning also where Windows does not let RAM be pinned, short prompts share
   their experts between CPU and PCIe so that both finish together, and the answer starts before the cache is refilled. Mistral's most used
   experts live on the card alone, which leaves 3.6 GB more RAM to other programs.
+- **Room for other programs.** Mistral counts what your browser and desktop already hold on the card, and gives some back when they grow.
 - **Decode kernels bound by the card's memory,** not by its cores, and drafts kept only while they pay.
 - **Flash-Next's n-gram table** in the RAM no program uses, **Mistral's image encoder** streamed from the SSD only while it reads a picture.
 

@@ -401,6 +401,11 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // (idea from #3131 by Amekn)
     if (pack_.geo.mtp_layers == 0 || req.spec < 2) pack_.experts.resize((size_t) pack_.geo.n_moe);
     cudaGetDevice(&device_);
+    if (req.gpus.cards.size() <= 1) {   // before the weights: other programs' share of the card
+        core::measure_paged_room();
+        if (const uint64_t room = core::device_paged_room())
+            basalt::log::info("basalt mistral5", "the card has %.2f GiB for this program beside the others", (double) room / 1073741824.0);
+    }
     kv_ = req.kv == "int8" ? KvFmt::Int8 : KvFmt::Fp8;
     const Geometry& g = pack_.geo;
     local_geo_ = g;

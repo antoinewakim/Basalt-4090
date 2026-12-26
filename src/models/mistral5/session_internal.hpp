@@ -243,6 +243,7 @@ public:
     model::Result kv_back(int64_t positions) override;
     uint64_t kv_room_wanted(int64_t positions) override;
     uint64_t prompt_room_wanted(int64_t tokens) override;
+    bool yield_card(std::string& err);   ///< the tier's slots for what other programs took of the card since it was sized
     void kv_trim(int64_t positions) override;
     void kv_room_take() override;
     std::string kv_pool_line() const override;

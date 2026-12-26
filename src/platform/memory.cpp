@@ -1,6 +1,13 @@
 // src/platform/memory.cpp - see include/basalt/platform/memory.hpp.
 // This file: locking memory resident and the host regions.
 #include "memory_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <mutex>
+#include <utility>
+#include <vector>
 #include <new>
 #if defined(_WIN32)
 #include <psapi.h>
@@ -332,6 +339,42 @@ std::string arena_source_version(const std::string&) { return {}; }
 uint64_t shared_region_fill_id(const void*, uint64_t) { return 0; }
 void mark_shared_region_filled(void*, uint64_t, uint64_t) {}
 
+bool gpu_local_usage(uint64_t& bytes, const char* luid, uint32_t node_mask) {
+    bytes = 0;
+    if (!luid || !node_mask) return false;
+    static std::mutex mu;
+    static std::vector<std::pair<std::array<char, 8>, IDXGIAdapter3*>> known;   // kept for the process: asked several times a request
+    std::array<char, 8> id;
+    std::memcpy(id.data(), luid, id.size());
+    const std::lock_guard<std::mutex> lk(mu);
+    IDXGIAdapter3* adapter = nullptr;
+    for (const auto& [k, a] : known)
+        if (k == id) adapter = a;
+    if (!adapter) {
+        IDXGIFactory1* factory = nullptr;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**) &factory))) return false;
+        IDXGIAdapter1* a = nullptr;
+        for (UINT i = 0; !adapter && factory->EnumAdapters1(i, &a) == S_OK; ++i) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(a->GetDesc1(&desc)) && std::memcmp(&desc.AdapterLuid, luid, 8) == 0 &&
+                FAILED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**) &adapter)))
+                adapter = nullptr;
+            a->Release();
+        }
+        factory->Release();
+        if (!adapter) return false;
+        known.emplace_back(id, adapter);
+    }
+    bool found = false;
+    for (UINT node = 0; node < 32; ++node) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (!(node_mask & (uint32_t(1) << node)) || FAILED(adapter->QueryVideoMemoryInfo(node, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) continue;
+        bytes = std::max<uint64_t>(bytes, info.CurrentUsage);
+        found = true;
+    }
+    return found;
+}
+
 bool pin_budget(uint64_t& limit, std::string& why, const char* luid, uint32_t node_mask, bool shared_mapping) {
     limit = 0;
     why.clear();
@@ -620,6 +663,7 @@ void free_region(void* p, uint64_t bytes) {
 }
 
 bool pin_budget(uint64_t&, std::string&, const char*, uint32_t, bool) { return false; }   // no OS-side budget below the driver's own limit
+bool gpu_local_usage(uint64_t& bytes, const char*, uint32_t) { bytes = 0; return false; }
 
 namespace {
 SharedArenaHeader* shared_header(const void* mapping_base, uint64_t shared_hash) {

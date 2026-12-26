@@ -11,8 +11,10 @@
 #include <cuda_runtime_api.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 
 namespace basalt::core {
@@ -108,6 +110,66 @@ inline void carveout_integrated_memory(size_t runtime_free, size_t runtime_total
     out_free = (size_t) bound;
 }
 
+/// What WDDM withholds from every process when it cuts the budgets to what the card holds (160 to 164 MiB seen on an RTX 4090).
+inline constexpr uint64_t kPagedHold = uint64_t(192) << 20;
+
+/// The most a process may hold of a paged card without pushing memory out of it, from one reading before it holds much: what the card
+/// has free and what the process holds by then.
+///
+/// Later readings show less. WDDM grants every process nearly the whole card until the card is full; only then does it cut the
+/// budgets, and moves memory to the host. And NVML counts a page once it was written: weights that wait for their bytes look free.
+inline uint64_t paged_room(uint64_t nvml_free, uint64_t usage) {
+    return nvml_free + usage > kPagedHold ? nvml_free + usage - kPagedHold : 0;
+}
+
+/// The current device's room (paged_room), 0 until measure_paged_room.
+inline std::atomic<uint64_t>& device_paged_room() {
+    static std::atomic<uint64_t> room[16];
+    int d = 0;
+    if (cudaGetDevice(&d) != cudaSuccess || d < 0) (void) cudaGetLastError(), d = 0;
+    return room[(size_t) d % 16];
+}
+
+/// What this process holds of the current device (platform::gpu_local_usage).
+inline bool device_local_usage(uint64_t& bytes) {
+    struct Id {
+        bool known = false;
+        char luid[8] = {};
+        uint32_t nodes = 0;
+    };
+    static std::mutex mu;
+    static Id ids[16];
+    int d = 0;
+    if (cudaGetDevice(&d) != cudaSuccess || d < 0 || d >= 16) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    Id id;
+    {
+        const std::lock_guard<std::mutex> lk(mu);
+        if (!ids[d].known) {
+            cudaDeviceProp prop{};
+            if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) {
+                (void) cudaGetLastError();
+                return false;
+            }
+            std::copy_n(prop.luid, sizeof ids[d].luid, ids[d].luid);
+            ids[d].nodes = prop.luidDeviceNodeMask;
+            ids[d].known = true;
+        }
+        id = ids[d];
+    }
+    return basalt::platform::gpu_local_usage(bytes, id.luid, id.nodes);
+}
+
+/// Before a model takes its memory: from here on gpu_mem_info() on this device counts what other programs hold.
+inline void measure_paged_room() {
+    if (!basalt::platform::gpu_memory_pages() || current_device_integrated()) return;
+    size_t nvml_free = 0, nvml_total = 0;
+    uint64_t usage = 0;
+    if (nvml_device_memory(nvml_free, nvml_total) && device_local_usage(usage)) device_paged_room() = paged_room(nvml_free, usage);
+}
+
 /// cudaMemGetInfo, with an integrated GPU's free memory bounded against host availability.
 ///
 /// A discrete card whose driver pages device memory out to system memory reports a per-process runtime budget rather
@@ -128,6 +190,9 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
                 // WDDM's per-process budget is the runtime reading; NVML reports the card's free memory and can be
                 // larger than what this process may still allocate.  Never plan above either figure.
                 *free_bytes = std::min({*free_bytes, nvml_free, *total_bytes});
+                uint64_t usage = 0;
+                if (const uint64_t room = device_paged_room(); room > 0 && device_local_usage(usage))
+                    *free_bytes = (size_t) std::min<uint64_t>(*free_bytes, room > usage ? room - usage : 0);
             }
         }
         return e;

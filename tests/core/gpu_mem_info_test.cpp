@@ -140,6 +140,13 @@ int main() {
     check(paged_free_after_reserve((size_t) gib(20), (size_t) gib(20), card_total, res_700) == card_total - res_700,
           "WDDM nvml_free above total is clamped to total");
 
+    // what a process may hold of a paged card, from a reading before it takes memory (an RTX 4090, MiB): Windows' budget once the
+    // card was full was 23029 with the desktop alone and 22091 beside a program that held 600
+    const uint64_t mib = 1ull << 20;
+    check(paged_room(22855 * mib, 334 * mib) == (23029 - 32) * mib, "the desktop alone: just below the budget of a full card");
+    check(paged_room(21921 * mib, 334 * mib) == (22091 - 28) * mib, "beside another program: just below it too");
+    check(paged_room(100 * mib, 50 * mib) == 0, "a full card leaves no room");
+
     std::printf("gpu_mem_info_test: %d checks passed\n", checks);
     return 0;
 }

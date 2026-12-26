@@ -159,6 +159,37 @@ uint64_t Session::prompt_room_wanted(int64_t tokens) {
     return m_.tier()->closed_wanted(free_b);
 }
 
+// Before a prompt's read: other programs may hold more of the card than when the tier was sized. Below half its floor the tier gives
+// slots back up to the floor (a later reclaim takes them again once there is room), or Windows would move memory the windows use to
+// the host, where a wide window's scratch makes it five times as slow.
+bool Session::yield_card(std::string& err) {
+    core::ExpertTier* const tier = m_.tier();
+    size_t free_b = 0, total_b = 0;
+    if (!tier || !tier->partial_lend() || tier->lent_bytes() || prompt_->began()) return true;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return true;
+    }
+    if (free_b >= tier->free_floor() / 2) return true;
+    if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) ||
+        cudaStreamSynchronize(stream_) != cudaSuccess) {
+        if (err.empty()) err = "the session stream failed";
+        return false;
+    }
+    tier->settle();
+    if (tier->lend(0))
+        basalt::log::info("basalt mistral5", "other programs use more of the card (%llu MiB left): the tier gave slots back",
+                          (unsigned long long) (free_b >> 20));
+    if (tier->tier_failed()) {
+        err = "could not move the expert copies";
+        return false;
+    }
+    tier->settle();
+    if (m_.experts()->prompt_begin(stream_, err) && cudaStreamSynchronize(stream_) == cudaSuccess) return true;
+    if (err.empty()) err = "the session stream failed";
+    return false;
+}
+
 // A prompt piece: passes of chunks (PromptPath::begin sizes them to the piece and the card's room), a short tail in
 // windows of kRows rows (each window's rows kept before the next one).
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
@@ -186,7 +217,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         running_view(st, marked);
         return r.checkpoint(mark_.take(), st, err);
     };
-    if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
+    if (!settle(r.pos, err) || !yield_card(err)) return {model::Status::Error, "mistral5: " + err};
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
     m_.draft_ctx(r.tokens, r.n_tokens, -1, stream_);   // the prompt's tokens the draft vocabulary lacks
     int done = 0;

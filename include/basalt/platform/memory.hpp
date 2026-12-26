@@ -159,6 +159,10 @@ void mark_shared_region_filled(void* mapping_base, uint64_t shared_hash, uint64_
 bool pin_budget(uint64_t& limit, std::string& why, const char* luid = nullptr,
                 uint32_t node_mask = 0, bool shared_mapping = false);
 
+/// What this process holds of the adapter's own memory, as WDDM counts it: at the allocation, written or not. False where the OS
+/// keeps no such count.
+bool gpu_local_usage(uint64_t& bytes, const char* luid, uint32_t node_mask);
+
 // Portable registrations consume each WDDM adapter's host-side non-local budget where it has one; an adapter with no
 // dedicated video memory has none, and there the driver's own refusal is the limit. Host VMM instead backs the
 // CPU tier without registering the same pages on every adapter; other platforms keep their existing allocation path.
