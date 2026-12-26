@@ -27,9 +27,8 @@ from tools.model_file import ModelFile  # noqa: E402
 
 FOLDER = ROOT / "settings"
 INT8_KV = {"qwen4exp", "qwen35", "qwen35moe", "museglimmer", "inkling2"}
-CONTEXT = {"qwen4exp": 262144}   # its cells beyond the first 32,768 come from the expert cache as a chat needs them
+CONTEXT = {"qwen4exp": 262144, "mistral5": 1048576}   # cells beyond the first 32,768 come from the expert cache as a chat needs them
 DEFAULT_CONTEXT = 131072
-NO_PICTURES = {"mistral5"}   # its image encoder holds 3 GB of RAM, which 64 GB lack beside its experts: a third slower
 MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse Glimmer 1.5"), ("Mistral-5-Nano", "Mistral 5 Nano"),
         ("Qwen4-35B-A3B", "Qwen4-35B-A3B")]     # how general.name starts, and the menu's name; other models come after these
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
@@ -77,7 +76,8 @@ def choices(folder: Path) -> list[tuple[str, str, str]]:
         try:
             name = str((json.loads(ModelFile(str(f)).read("meta")).get("gguf_kv") or {}).get("general.name") or f.stem)
             rank, title = next(((i, t) for i, (k, t) in enumerate(MENU) if name.startswith(k)), (rank, name))
-            title = f"{title:<22}{settings(str(f))['max-context'] // 1024}K context" if done else title
+            size = settings(str(f))["max-context"] // 1024
+            title = f"{title:<22}{f'{size // 1024}M' if size >= 1024 else f'{size}K'} context" if done else title
             vec = vector(str(f)) if done else ""
         except (OSError, ValueError, LookupError):      # the engine says what is wrong with it
             pass
@@ -191,7 +191,7 @@ def settings(path: str) -> dict:
         out["kv"] = "int8"
     key = dialect_for(arch).vision_layers_key
     if kv.get(key) if key else "vision/mmproj" in mf.sections:
-        out["vision"] = "off" if arch in NO_PICTURES else "dynamic"
+        out["vision"] = "dynamic"
     return out
 
 

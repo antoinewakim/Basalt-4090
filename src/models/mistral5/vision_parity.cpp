@@ -4,6 +4,8 @@
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision.hpp"
 
+#include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -41,8 +43,8 @@ int main(int argc, char** argv) {
     std::string err;
     if (!open_pack(argv[1], pack, err)) return std::fprintf(stderr, "open: %s\n", err.c_str()), 1;
     const int fd = basalt::platform::open_fd_utf8(argv[1]);
-    ImageEncoder enc;
-    if (!enc.stage(pack, fd, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
+    ImageEncoder enc, from_file;   // the weights held in RAM, and read from the pack for each picture: the same bits
+    if (!enc.stage(pack, fd, true, err) || !from_file.stage(pack, fd, false, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
     for (int i = 3; i < argc; ++i) {
         const std::vector<uint8_t> bytes = slurp(argv[i]);
         basalt::vision::Image img;
@@ -51,7 +53,16 @@ int main(int argc, char** argv) {
         const ImagePlan p = plan_image(img.w, img.h, pack.geo.v_image);
         std::vector<float> planar, rows;
         preprocess(img, p, planar);
+        std::vector<float> again;
+        const auto t0 = std::chrono::steady_clock::now();
         if (!enc.run(planar, p, rows, e)) return std::fprintf(stderr, "run: %s\n", e.c_str()), 1;
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!from_file.run(planar, p, again, e)) return std::fprintf(stderr, "run from the file: %s\n", e.c_str()), 1;
+        const auto t2 = std::chrono::steady_clock::now();
+        const bool same = again.size() == rows.size() && std::memcmp(again.data(), rows.data(), rows.size() * 4) == 0;
+        std::printf("held %.0f ms, from the file %.0f ms, rows %s\n", std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                    std::chrono::duration<double, std::milli>(t2 - t1).count(), same ? "identical" : "DIFFER");
+        if (!same) return 1;
         const std::string base = std::string(argv[2]) + "/img" + std::to_string(i - 3);
         save_npy(base + ".planar.npy", planar, {3, (size_t) p.h(), (size_t) p.w()});
         save_npy(base + ".rows.npy", rows, {(size_t) p.rows * p.cols, rows.size() / ((size_t) p.rows * p.cols)});

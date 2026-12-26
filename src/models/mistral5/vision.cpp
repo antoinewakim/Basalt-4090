@@ -1,13 +1,15 @@
 // src/models/mistral5/vision.cpp - Mistral 5 image input: the release's preprocessing (mistral_common's image encoder)
 // and the image encoder on the card, its products on cuBLAS (BF16 in, fp32 out), its weights streamed a layer at a time
-// from page-locked RAM. A pack stores the tower's dense matrices Q8_0 (ggml type 8) or, in a pack made before, BF16;
+// from page-locked RAM, where they stay or where a picture's read puts them from the file. A pack stores the tower's dense matrices Q8_0 (ggml type 8) or, in a pack made before, BF16;
 // either way a layer is staged on the card as the BF16 values its products read.
 #include "models/mistral5/vision.hpp"
 
+#include "basalt/core/diag.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/memory.hpp"
 #include "models/mistral5/pack.hpp"
 
 #include <cublas_v2.h>
@@ -15,7 +17,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 namespace basalt::models::mistral5 {
 
@@ -150,7 +155,23 @@ struct GlobalSlices {
     uint64_t patch = 0, ln_pre = 0, pre_proj = 0, merger = 0, ad_in = 0, ad_out = 0, bytes = 0;
 };
 
+/// A tensor of the tower: where it lies in the file, and in the host's copy of its part (the globals, or a layer).
+struct Piece {
+    uint64_t off = 0, bytes = 0, at = 0;
+};
+
 struct ImageEncoder::Impl {
+    int fd = -1;
+    std::vector<std::vector<Piece>> parts;   // the globals, then every layer
+    /// The patch embedding, stored BF16 at the head of the globals, to the fp32 its product reads.
+    void widen_patch(uint8_t* globals) const {
+        const uint16_t* s = (const uint16_t*) (globals + gh.patch);
+        float* d = (float*) (globals + gh.patch);
+        for (uint64_t i = (uint64_t) W * 3 * patch * patch; i-- > 0;) {   // in place, from the end
+            const uint32_t u = (uint32_t) s[i] << 16;
+            std::memcpy(d + i, &u, 4);
+        }
+    }
     int W = 0, F = 0, heads = 0, hd = 0, patch = 0, image = 0, layers = 0, E = 0;
     float theta = 1e4f, eps = 1e-5f, text_eps = 1e-5f;
     int mtype;                     // the type the pack stores the tower's dense matrices in: Q8_0 or BF16
@@ -159,7 +180,7 @@ struct ImageEncoder::Impl {
     GlobalSlices gs, gh;           // the globals in the card's staging and in the host buffer
     uint64_t g_bytes = 0, g_host = 0, raw_bytes = 0;   // the staging globals, the host globals, the packed staging
     uint64_t g_host_plain = 0;     // the patch embedding and both norms: the head of the host globals, copied as stored
-    uint8_t* host = nullptr;   // page-locked: globals then every layer's slices
+    uint8_t* host = nullptr;   // page-locked: globals then every layer's slices; null when a picture reads them from the file
     uint64_t host_bytes = 0;
 
     ~Impl() {
@@ -208,14 +229,113 @@ struct ImageEncoder::Impl {
     }
 };
 
+// One picture's weights on their way from the file to the card: a page-locked buffer for the globals and a ring of layers,
+// filled in the file's order by threads of its own. A layer's place is filled again once its copy to the card is done.
+class ImageEncoder::Reader {
+public:
+    static constexpr int kRing = 3, kThreads = 3;
+    static constexpr uint64_t kPiece = 8ull << 20;
+
+    explicit Reader(const Impl& m) : m_(m), left_(m.parts.size(), 0) {
+        cudaGetDevice(&device_);
+        for (size_t i = 0; i < m.parts.size(); ++i) {
+            int n = 0;
+            for (const Piece& p : m.parts[i])
+                for (uint64_t o = 0; o < p.bytes; o += kPiece, ++n) jobs_.push_back({i, {p.off + o, std::min(kPiece, p.bytes - o), p.at + o}});
+            left_[i] = n;
+        }
+    }
+    ~Reader() {   // after the copies out of its buffers are done
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        for (std::thread& t : threads_) t.join();
+        for (cudaEvent_t e : copied_)
+            if (e) cudaEventDestroy(e);
+        if (buf_) cudaFreeHost(buf_);
+    }
+    bool open(std::string& err) {
+        if (!cuda_ok(cudaHostAlloc((void**) &buf_, m_.g_host + kRing * m_.lh.bytes, cudaHostAllocDefault), "pinning a picture's weights", err)) return false;
+        for (cudaEvent_t& e : copied_)
+            if (!cuda_ok(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "event", err)) return false;
+        for (int i = 0; i < kThreads; ++i) threads_.emplace_back([this] { work(); });
+        return true;
+    }
+    /// The globals (part 0) or a layer (part l + 1) once it is in, null when the file could not be read.
+    const uint8_t* wait(size_t part) {
+        std::unique_lock<std::mutex> lk(mu_);
+        cv_.wait(lk, [&] { return failed_ || left_[part] == 0; });
+        return failed_ ? nullptr : at(part);
+    }
+    /// Layer `l`'s copies to the card are on `st`.
+    void issued(int l, cudaStream_t st) {
+        cudaEventRecord(copied_[l % kRing], st);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            issued_ = l + 1;
+        }
+        cv_.notify_all();
+    }
+
+private:
+    struct Job {
+        size_t part;
+        Piece piece;
+    };
+    uint8_t* at(size_t part) const { return part == 0 ? buf_ : buf_ + m_.g_host + ((part - 1) % kRing) * m_.lh.bytes; }
+    void work() {
+        cudaSetDevice(device_);
+        for (;;) {
+            Job j;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                if (stop_ || failed_ || next_ >= jobs_.size()) return;
+                j = jobs_[next_++];
+                const int before = (int) j.part - 1 - kRing;   // the layer that has its place
+                cv_.wait(lk, [&] { return stop_ || failed_ || issued_ > before; });
+                if (stop_ || failed_) return;
+            }
+            if ((int) j.part - 1 >= kRing) cudaEventSynchronize(copied_[(j.part - 1) % kRing]);
+            const bool ok = platform::pread_all(m_.fd, at(j.part) + j.piece.at, j.piece.bytes, j.piece.off);
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                failed_ = failed_ || !ok;
+                if (--left_[j.part] == 0 && j.part == 0 && !failed_) m_.widen_patch(at(0));   // before anybody sees the globals
+            }
+            cv_.notify_all();
+        }
+    }
+
+    const Impl& m_;
+    int device_ = 0;
+    uint8_t* buf_ = nullptr;
+    cudaEvent_t copied_[kRing] = {};
+    std::vector<Job> jobs_;
+    std::vector<int> left_;                // [part] pieces not in yet
+    size_t next_ = 0;
+    int issued_ = 0;                       // the layers whose copies to the card are queued
+    bool stop_ = false, failed_ = false;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::vector<std::thread> threads_;
+};
+
 ImageEncoder::ImageEncoder() = default;
 ImageEncoder::~ImageEncoder() = default;
+
+bool ImageEncoder::holds() {
+    static const bool hold = core::exp_flag("vision_hold", platform::total_physical_memory() >= 96ull << 30 ? 1 : 0) != 0;
+    return hold;
+}
 
 uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->host_bytes : 0; }
 
 uint64_t ImageEncoder::region_bytes() const { return impl_ ? impl_->carve(nullptr, impl_->max_patches()).bytes : 0; }
 
 uint64_t ImageEncoder::staged_bytes(const Geometry& g) {
+    if (!holds()) return 0;
     const uint64_t W = (uint64_t) g.v_width, F = (uint64_t) g.v_ff, E = (uint64_t) g.n_embd, pp = 3ull * g.v_patch * g.v_patch;
     // the globals as stage() lays them (the patch embedding widened to fp32), then every layer's slices
     const uint64_t globals = align(W * pp * 2 * 2) + align(W * 4) + align(W * 4) + align(W * W * 4 * 2) + align(E * W * 2) + align(E * E * 2);
@@ -223,7 +343,7 @@ uint64_t ImageEncoder::staged_bytes(const Geometry& g) {
     return globals + (uint64_t) g.v_layers * layer;
 }
 
-bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err) {
+bool ImageEncoder::stage(const Pack& pack, int fd, bool hold, std::string& err) {
     const Geometry& g = pack.geo;
     auto m = std::make_unique<Impl>();
     m->W = g.v_width;
@@ -305,56 +425,53 @@ bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err) {
     m->raw_bytes = m->quantized ? std::max({mb(3 * W, W), mb(W, W), mb(2 * F, W), mb(W, F), mb(W, 4 * W), mb(E, W), mb(E, E)})
                                  : 0;
     m->host_bytes = m->g_host + (uint64_t) m->layers * lh.bytes;
-    if (!cuda_ok(cudaHostAlloc((void**) &m->host, m->host_bytes, cudaHostAllocPortable), "pinning the encoder's weights", err))
-        return false;
-    auto read = [&](const std::string& name, int type, uint64_t bytes, uint8_t* dst) {
+    m->fd = fd;
+    m->parts.resize((size_t) m->layers + 1);
+    auto read = [&](size_t part, const std::string& name, int type, uint64_t bytes, uint64_t at) {
         const TensorRef* t = pack.find(name);
         if (!t || t->type != type || t->bytes != bytes) {
             err = name + ": missing or not of the encoder's shape";
             return false;
         }
-        if (!platform::pread_all(fd, dst, bytes, t->offset)) {
-            err = "reading " + name + " failed";
-            return false;
-        }
+        m->parts[part].push_back({t->offset, bytes, at});
         return true;
     };
-    auto read_matrix = [&](const std::string& name, uint64_t rows, uint64_t cols, uint8_t* dst) {
+    auto read_matrix = [&](size_t part, const std::string& name, uint64_t rows, uint64_t cols, uint64_t at) {
         const TensorRef* t = pack.find(name);
         if (t && t->type != mt) {
             err = name + ": a mixed vision tower, a matrix is not the type v.merger has";
             return false;
         }
-        return read(name, mt, mb(rows, cols), dst);
+        return read(part, name, mt, mb(rows, cols), at);
     };
-    {
-        const uint64_t bytes = (uint64_t) W * pp * 2;
-        uint8_t* dst = m->host + gh.patch;
-        if (!read("v.patch_embd", kTypeBF16, bytes, dst)) return false;
-        const uint64_t n = bytes / 2;   // widen in place, from the end
-        const uint16_t* s = (const uint16_t*) dst;
-        float* d = (float*) dst;
-        for (uint64_t i = n; i-- > 0;) {
-            const uint32_t u = (uint32_t) s[i] << 16;
-            std::memcpy(d + i, &u, 4);
-        }
-    }
-    if (!read("v.ln_pre", kTypeF32, (uint64_t) W * 4, m->host + gh.ln_pre) ||
-        !read("v.pre_proj_norm", kTypeF32, (uint64_t) W * 4, m->host + gh.pre_proj) ||
-        !read_matrix("v.merger", W, 4 * W, m->host + gh.merger) ||
-        !read_matrix("v.adapter_in", E, W, m->host + gh.ad_in) ||
-        !read_matrix("v.adapter_out", E, E, m->host + gh.ad_out))
+    if (!read(0, "v.patch_embd", kTypeBF16, (uint64_t) W * pp * 2, gh.patch) ||
+        !read(0, "v.ln_pre", kTypeF32, (uint64_t) W * 4, gh.ln_pre) ||
+        !read(0, "v.pre_proj_norm", kTypeF32, (uint64_t) W * 4, gh.pre_proj) ||
+        !read_matrix(0, "v.merger", W, 4 * W, gh.merger) ||
+        !read_matrix(0, "v.adapter_in", E, W, gh.ad_in) ||
+        !read_matrix(0, "v.adapter_out", E, E, gh.ad_out))
         return false;
     for (int l = 0; l < m->layers; ++l) {
-        uint8_t* base = m->host + m->g_host + (uint64_t) l * lh.bytes;
+        const size_t part = (size_t) l + 1;
         const std::string b = "v.blk." + std::to_string(l) + ".";
-        if (!read_matrix(b + "attn_qkv", 3 * W, W, base + lh.qkv) ||
-            !read_matrix(b + "attn_out", W, W, base + lh.out) ||
-            !read_matrix(b + "ffn_gate_up", 2 * F, W, base + lh.gate_up) ||
-            !read_matrix(b + "ffn_down", W, F, base + lh.down) ||
-            !read(b + "attn_norm", kTypeF32, (uint64_t) W * 4, base + lh.attn_norm) ||
-            !read(b + "ffn_norm", kTypeF32, (uint64_t) W * 4, base + lh.ffn_norm))
+        if (!read_matrix(part, b + "attn_qkv", 3 * W, W, lh.qkv) ||
+            !read_matrix(part, b + "attn_out", W, W, lh.out) ||
+            !read_matrix(part, b + "ffn_gate_up", 2 * F, W, lh.gate_up) ||
+            !read_matrix(part, b + "ffn_down", W, F, lh.down) ||
+            !read(part, b + "attn_norm", kTypeF32, (uint64_t) W * 4, lh.attn_norm) ||
+            !read(part, b + "ffn_norm", kTypeF32, (uint64_t) W * 4, lh.ffn_norm))
             return false;
+    }
+    for (std::vector<Piece>& part : m->parts) std::sort(part.begin(), part.end(), [](const Piece& a, const Piece& b) { return a.off < b.off; });
+    if (hold) {
+        if (!cuda_ok(cudaHostAlloc((void**) &m->host, m->host_bytes, cudaHostAllocPortable), "pinning the encoder's weights", err)) return false;
+        for (size_t i = 0; i < m->parts.size(); ++i)
+            for (const Piece& p : m->parts[i])
+                if (!platform::pread_all(fd, m->host + (i ? m->g_host + (i - 1) * lh.bytes : 0) + p.at, p.bytes, p.off)) {
+                    err = "reading the image encoder failed";
+                    return false;
+                }
+        m->widen_patch(m->host);
     }
     impl_ = std::move(m);
     return true;
@@ -365,6 +482,11 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     if (!impl_) {
         err = "no image encoder";
         return false;
+    }
+    std::unique_ptr<Reader> reader;
+    if (!impl_->host) {   // the first layers are read while the picture is decoded and resized
+        reader = std::make_unique<Reader>(*impl_);
+        if (!reader->open(err)) return false;
     }
     vision::Image img;
     std::vector<uint8_t> alpha;
@@ -381,7 +503,7 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     std::vector<float> planar;
     preprocess(img, p, planar);
     std::vector<float> cells;
-    if (!run(planar, p, cells, err)) return false;
+    if (!run(planar, p, std::move(reader), cells, err)) return false;
     const int E = impl_->E;
     w = p.w();
     h = p.h();
@@ -397,8 +519,17 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     return true;
 }
 
-bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std::vector<float>& out, std::string& err) {
+bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std::vector<float>& rows, std::string& err) {
+    return run(planar, p, nullptr, rows, err);
+}
+
+bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std::unique_ptr<Reader> reader, std::vector<float>& out,
+                       std::string& err) {
     const Impl& m = *impl_;
+    if (!m.host && !reader) {
+        reader = std::make_unique<Reader>(m);
+        if (!reader->open(err)) return false;
+    }
     const int gx = p.cols * 2, gy = p.rows * 2, n = gx * gy, W = m.W, F = m.F, E = m.E, H = m.heads, hd = m.hd;
     const int pp = 3 * m.patch * m.patch, nm = n / 4;
     if (p.cols < 1 || p.rows < 1 || n > m.max_patches() || planar.size() != (size_t) 3 * p.w() * p.h()) {
@@ -433,7 +564,16 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
                            "an encoder product", err);
         return ok;
     };
-    const uint8_t* host_layers = m.host + m.g_host;
+    // the globals (0) or layer l (l + 1) in page-locked RAM
+    auto part = [&](size_t i) -> const uint8_t* {
+        if (!reader) return i == 0 ? m.host : m.host + m.g_host + (i - 1) * m.lh.bytes;
+        const uint8_t* src = reader->wait(i);
+        if (!src && ok) {
+            ok = false;
+            err = "reading the image encoder from the model file failed";
+        }
+        return src;
+    };
     // a packed matrix of the host buffer staged on the card and decoded into the BF16 values the products read (the copy
     // stream orders the raw staging's uses). r.raw is one scratch buffer for all matrices, so a second layer's prefetch
     // waits behind the first layer's decodes on that stream; the packed copy is small beside the decoded staging.
@@ -446,7 +586,8 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
     auto fetch = [&](int l) {   // layer l into buffer l % 2 on the copy stream, once the layer before it there is done
         const int b = l & 1;
         if (l >= 2) cudaStreamWaitEvent(cs, freed[b], 0);
-        const uint8_t* src = host_layers + (uint64_t) l * m.lh.bytes;
+        const uint8_t* src = part((size_t) l + 1);
+        if (!ok) return;
         uint8_t* L = r.layer[b];
         if (!m.quantized) {
             ok = ok && cuda_ok(cudaMemcpyAsync(L, src, m.ls.bytes, cudaMemcpyHostToDevice, cs), "streaming a layer", err);
@@ -459,18 +600,20 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
                                                cudaMemcpyHostToDevice, cs), "streaming a layer", err);
         }
         cudaEventRecord(ready[b], cs);
+        if (reader) reader->issued(l, cs);
     };
     try {
+        const uint8_t* const globals = ok ? part(0) : nullptr;
         if (ok) {
             if (!m.quantized) {
-                ok = cuda_ok(cudaMemcpyAsync(r.globals, m.host, m.g_bytes, cudaMemcpyHostToDevice, s), "the encoder's weights", err);
+                ok = cuda_ok(cudaMemcpyAsync(r.globals, globals, m.g_bytes, cudaMemcpyHostToDevice, s), "the encoder's weights", err);
             } else {
                 // the patch embedding (fp32) and the norms as stored; the matrices decoded through the raw staging
-                ok = cuda_ok(cudaMemcpyAsync(r.globals + m.gs.patch, m.host + m.gh.patch, m.g_host_plain,
+                ok = cuda_ok(cudaMemcpyAsync(r.globals + m.gs.patch, globals + m.gh.patch, m.g_host_plain,
                                              cudaMemcpyHostToDevice, s), "the encoder's weights", err);
-                load_matrix(m.host + m.gh.merger, W, 4 * W, r.globals + m.gs.merger);
-                load_matrix(m.host + m.gh.ad_in, E, W, r.globals + m.gs.ad_in);
-                load_matrix(m.host + m.gh.ad_out, E, E, r.globals + m.gs.ad_out);
+                load_matrix(globals + m.gh.merger, W, 4 * W, r.globals + m.gs.merger);
+                load_matrix(globals + m.gh.ad_in, E, W, r.globals + m.gs.ad_in);
+                load_matrix(globals + m.gh.ad_out, E, E, r.globals + m.gs.ad_out);
                 ok = ok && cuda_ok(cudaEventRecord(gready, cs), "event", err) &&
                      cuda_ok(cudaStreamWaitEvent(s, gready, 0), "event", err);
             }

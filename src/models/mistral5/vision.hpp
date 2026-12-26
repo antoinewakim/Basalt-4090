@@ -36,9 +36,11 @@ ImagePlan plan_image(int w, int h, int image_size);
 /// 0-255 values, then (v / 255 - mean) / std with the CLIP statistics.
 void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar);
 
-/// --vision: the encoder's weights (Q8_0 matrices, or BF16 in a pack made before they were quantized) staged in
-/// page-locked RAM once; an encode streams them through the card a layer at a time, decoding a layer's matrices to BF16 in
-/// its staging buffer, and takes its work buffers for the picture, then gives them back.
+/// --vision: the encoder's weights (Q8_0 matrices, or BF16 in a pack made before they were quantized). An encode streams them
+/// through the card a layer at a time, decoding a layer's matrices to BF16 in its staging buffer, and takes its work buffers for
+/// the picture, then gives them back. A machine with RAM to spare (`holds`) keeps the weights in page-locked RAM; elsewhere they
+/// stay in the pack, and an encode reads them from it a few layers ahead of the card: about a second a picture, and no RAM between
+/// pictures, which 64 GB lack beside this model's experts.
 class ImageEncoder {
 public:
     ImageEncoder();
@@ -46,11 +48,13 @@ public:
     ImageEncoder(const ImageEncoder&) = delete;
     ImageEncoder& operator=(const ImageEncoder&) = delete;
 
-    /// Stages the pack's v.* tensors (read from `fd`).
-    bool stage(const Pack& pack, int fd, std::string& err);
+    /// Checks the pack's v.* tensors and, with `hold`, reads them from `fd`, which stays open for the encodes without it.
+    bool stage(const Pack& pack, int fd, bool hold, std::string& err);
     bool staged() const { return impl_ != nullptr; }
+    static bool holds();
+    /// The weights' bytes, held or read a picture.
     uint64_t weights_bytes() const;
-    /// The page-locked bytes `stage` takes for this geometry.
+    /// The page-locked bytes `stage` takes for this geometry (none when they are read a picture).
     static uint64_t staged_bytes(const Geometry& g);
     /// The device bytes an encode of the largest picture takes.
     uint64_t region_bytes() const;
@@ -64,6 +68,8 @@ public:
 
 private:
     struct Impl;
+    class Reader;
+    bool run(const std::vector<float>& planar, const ImagePlan& p, std::unique_ptr<Reader> reader, std::vector<float>& rows, std::string& err);
     std::unique_ptr<Impl> impl_;
 };
 

@@ -76,7 +76,7 @@ one took over this fork's Muse Glimmer and Flash-Next prompt kernels, so today's
 
 **In daily use expect about 130 to 160 tokens/s.** The JSON list is a best case.
 
-### Mistral 5 Nano (95B, MXFP4, 128K context)
+### Mistral 5 Nano (95B, MXFP4, 1M context)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-mistral-5-nano-dark.svg">
@@ -94,7 +94,15 @@ one took over this fork's Muse Glimmer and Flash-Next prompt kernels, so today's
 | Prefill, 16K | 6,872 | **8,891** | +29% |
 | Prefill, 64K | 8,216 | **10,065** | +23% |
 
-Single replies, two rounds; long chats are not measured yet. The JSON list is a best case.
+Single replies, two rounds, measured with a 128K context; the 1M one writes as fast. The JSON list is a best case. The start file gives it
+its whole context of **1 million tokens**, and a long chat stays quick (one text each, every one of 8 facts hidden in it found):
+
+| Text | First word | Read at | Writes at |
+|---|---:|---:|---:|
+| 120K tokens | 12 s | 10,190 tokens/s | 190 tokens/s |
+| 252K | 26 s | 9,780 | 192 |
+| 504K | 59 s | 8,540 | 181 |
+| 1,009K | 190 s | 5,310 | 149 |
 
 ### Screenshots
 
@@ -121,7 +129,7 @@ Speed work must not change answers. The models scored the same texts, word by wo
   0.0015 against 0.0014), and the new writing path gives the old one's predictions (0.00005).
 
 - **Mistral 5 Nano:** what it predicts after a prompt is as close to reading that prompt word by word as in Basalt-Ada (KLD 0.090 against
-  0.100; two such word by word readings differ by 0.095). Twelve facts hidden in texts of 5K to 91K tokens were all found.
+  0.100; two such word by word readings differ by 0.095). Every fact hidden in texts of 5K to 1,009K tokens was found.
 
 The figures for the first two compare release 4090.3 with what came before it. This version answers like 4090.3: on ten documents Flash-Next
 differs from it by a KLD of 0.012, as much as 4090.3 from itself (0.011), and Muse Glimmer's predictions are the same to the last digit.
@@ -167,7 +175,7 @@ When it says `loaded`, open <http://127.0.0.1:8080>. Programs connect to `http:/
 
 `start-basalt.bat` picks settings for your model and keeps them in `settings\MODEL.json`. To change them, click the **cogwheel** on Basalt's
 page (or open the file in Notepad), save, close Basalt and start it again. Delete the file to get the automatic settings back.
-Mistral 5 Nano starts without pictures: they take 3 GB of RAM, which slows it down a lot on a 64 GB PC. The same place turns them on.
+Mistral 5 Nano reads its image encoder from the SSD when you send a picture, about one to two seconds, so pictures cost its chats no RAM.
 
 **Fewer refusals (Flash-Next, optional):** if you have a control vector made for it (a small `.gguf`), put it beside the model. The start
 file then lists the model a second time, right below itself, as "abliterated". The vector is not part of this download.
