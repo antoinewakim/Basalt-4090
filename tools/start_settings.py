@@ -4,6 +4,7 @@ long chats, the 8-bit KV cache where the model has one, and pictures when the fi
 that file. Flags given to start-basalt.bat come after it and win.
 
     python tools/start_settings.py MODEL.basalt [the flags given to start-basalt.bat]
+    python tools/start_settings.py --vector MODEL.basalt      the control vector beside a model that takes it, or nothing
 
 Prints the words for `basalt serve`: --config and the file, or the settings as flags where there can be no file (--alias names the model
 of a command line only; a folder that takes no files).
@@ -29,6 +30,23 @@ CONTEXT = {"qwen4exp": 262144}   # its cells beyond the first 32,768 come from t
 DEFAULT_CONTEXT = 131072
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
         "vision": 'pictures: "dynamic" or "off"'}
+
+
+def vector(path: str) -> str:
+    """The first control vector (a GGUF) beside a Flash-Next pack, made for as many layers as the pack has: start-basalt.bat asks before
+    it uses one. Empty when there is none."""
+    kv = json.loads(ModelFile(path).read("meta")).get("gguf_kv") or {}
+    if kv.get("general.architecture") != "qwen4exp":
+        return ""
+    for f in sorted(Path(os.path.abspath(path)).parent.glob("*.gguf")):
+        with open(f, "rb") as g:
+            head = g.read(4096)
+        at = head.find(b"controlvector.layer_count")
+        if head[:4] == b"GGUF" and b"controlvector" in head and at > 0:
+            n = int.from_bytes(head[at + 29:at + 33], "little")     # the key, its type (4 bytes), then the count
+            if n + 1 == int(kv.get("qwen4exp.block_count") or 0):
+                return str(f)
+    return ""
 
 
 def settings(path: str) -> dict:
@@ -103,4 +121,7 @@ def words(model: str, given: list[str]) -> str:
 
 
 if __name__ == "__main__":
-    print(words(sys.argv[1], sys.argv[2:]))
+    if sys.argv[1] == "--vector":
+        print(vector(sys.argv[2]))
+    else:
+        print(words(sys.argv[1], sys.argv[2:]))

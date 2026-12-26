@@ -101,6 +101,18 @@ set REST=%REST% %1
 shift
 goto :rest
 :go
+rem ---- a control vector beside Flash-Next (a small .gguf that makes it refuse less): used only when you say so
+set "VECTOR="
+for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py --vector "%MODEL%"`) do set "VECTOR=%%s"
+if not defined VECTOR goto :chosen
+echo.
+echo There is a control vector beside this model:
+echo   %VECTOR%
+echo With it the model is "abliterated": it refuses less. Use it only if you want that.
+set "YES="
+set /p "YES=Use it? [y/N] "
+if /i "%YES%"=="y" set REST=%REST% --control-vector "%VECTOR%" --cvec-mode project --control-vector-layer-range 4 44
+:chosen
 set "SETTINGS="
 for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py "%MODEL%"%REST%`) do set "SETTINGS=%%s"
 echo Starting %MODEL%
