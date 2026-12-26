@@ -1,11 +1,11 @@
 @echo off
-rem start-basalt.bat                      the model in models\ (a list to choose from when there are several)
+rem start-basalt.bat                      a menu of the models in models\, or in the folder you name when there are none there
 rem start-basalt.bat MODEL.basalt [...]    this model file; dropping one on this file does the same
 rem start-basalt.bat --config FILE [...]   a config file
 rem Each model has its settings in a file, settings\MODEL.json: tools\start_settings.py makes it at the first start (a long context, the
 rem 8-bit KV cache, pictures), and the cogwheel on Basalt's page changes it. Anything after the model goes to "basalt serve" (--port 8081,
 rem say) and wins over the file. The very first start makes the Python environment in .venv.
-setlocal enabledelayedexpansion
+setlocal
 title Basalt-4090
 cd /d "%~dp0"
 if not exist bin\basalt.exe (
@@ -69,32 +69,13 @@ if exist basalt_config.json (
   bin\basalt.exe serve --config basalt_config.json
   goto :ended
 )
-set N=0
 if not exist models mkdir models
-for /f "usebackq tokens=1,2,3 delims=|" %%a in (`.venv\Scripts\python.exe tools\start_settings.py --list models`) do (
-  set /a N+=1
-  set "M!N!=%%a"
-  set "T!N!=%%b"
-  set "V!N!=%%c"
+set "MODEL="
+for /f "usebackq tokens=1,2 delims=|" %%a in (`.venv\Scripts\python.exe tools\start_settings.py --choose`) do (
+  set "MODEL=%%a"
+  set "VECTOR=%%b"
 )
-if %N%==0 (
-  echo No model yet. Put a .basalt file in the models folder beside this file, or drop one on this file.
-  echo Where to get one: README.md
-  goto :fail
-)
-set PICK=1
-if %N% gtr 1 (
-  echo.
-  for /l %%i in (1,1,%N%) do echo   %%i  !T%%i!
-  echo.
-  set /p "PICK=Which model? [1] "
-)
-set "MODEL=!M%PICK%!"
-set "VECTOR=!V%PICK%!"
-if not defined MODEL (
-  echo There is no number %PICK%.
-  goto :fail
-)
+if not defined MODEL exit /b 0
 
 :serve_model
 set "REST="

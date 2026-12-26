@@ -4,8 +4,8 @@ long chats, the 8-bit KV cache where the model has one, and pictures when the fi
 that file. Flags given to start-basalt.bat come after it and win.
 
     python tools/start_settings.py MODEL.basalt [the flags given to start-basalt.bat]
-    python tools/start_settings.py --list FOLDER      the models in it, a line each: file|name|, and below a Flash-Next that has a
-                                                      control vector beside it a second line that ends with the vector's file
+    python tools/start_settings.py --choose           asks which model to start: prints its file, "|", and the control vector to use
+                                                      with it or nothing. The questions go to stderr. Prints nothing to quit
 
 Prints the words for `basalt serve`: --config and the file, or the settings as flags where there can be no file (--alias names the model
 of a command line only; a folder that takes no files).
@@ -30,6 +30,8 @@ INT8_KV = {"qwen4exp", "qwen35", "qwen35moe", "museglimmer", "inkling2"}
 CONTEXT = {"qwen4exp": 262144}   # its cells beyond the first 32,768 come from the expert cache as a chat needs them
 DEFAULT_CONTEXT = 131072
 NO_PICTURES = {"mistral5"}   # its image encoder holds 3 GB of RAM, which 64 GB lack beside its experts: a third slower
+MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse Glimmer 1.5"), ("Mistral-5-Nano", "Mistral 5 Nano"),
+        ("Qwen4-35B-A3B", "Qwen4-35B-A3B")]     # how general.name starts, and the menu's name; other models come after these
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
         "vision": 'pictures: "dynamic" or "off"'}
 
@@ -50,18 +52,134 @@ def vector(path: str) -> str:
     return ""
 
 
-def listed(folder: str) -> list[str]:
-    """start-basalt.bat's menu: every model file, a Flash-Next's "abliterated" choice right below it."""
-    lines = []
-    for f in sorted(Path(os.path.abspath(folder)).rglob("*.basalt"), key=lambda f: f.name.lower()):
-        lines.append(f"{f}|{f.stem}|")
+def files(folder: Path, deep: int = 4) -> list[Path]:
+    """The model files in a folder and `deep` levels below it."""
+    found, below = [], []
+    try:
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.name.lower().endswith(".basalt") and e.is_file():
+                    found.append(Path(e.path))
+                elif deep and not e.name.startswith((".", "$")) and e.is_dir():
+                    below.append(Path(e.path))
+    except OSError:     # a folder of the system's, or one that is gone
+        pass
+    return found + [f for d in below for f in files(d, deep - 1)]
+
+
+def choices(folder: Path) -> list[tuple[str, str, str]]:
+    """start-basalt.bat's menu: (file, what it says, control vector) in MENU's order, a Flash-Next's "abliterated" choice right below
+    it. An unfinished download has no file."""
+    rows = []
+    for f in files(folder):
+        rank, title, vec = len(MENU), f.stem, ""
+        done = not f.with_name(f.name + ".aria2").exists()
         try:
-            v = vector(str(f))
-        except (OSError, ValueError, LookupError):   # an unfinished download: the engine says what is wrong with it
-            v = ""
-        if v:
-            lines.append(f"{f}|{f.stem}, abliterated: fewer refusals|{v}")
-    return lines
+            name = str((json.loads(ModelFile(str(f)).read("meta")).get("gguf_kv") or {}).get("general.name") or f.stem)
+            rank, title = next(((i, t) for i, (k, t) in enumerate(MENU) if name.startswith(k)), (rank, name))
+            title = f"{title:<22}{settings(str(f))['max-context'] // 1024}K context" if done else title
+            vec = vector(str(f)) if done else ""
+        except (OSError, ValueError, LookupError):      # the engine says what is wrong with it
+            pass
+        rows.append((rank, f.name.lower(), str(f) if done else "", title + ("" if done else "   (download not finished)"), vec))
+    rows.sort()
+    twice = [t for _, _, _, t, _ in rows]
+    out = []
+    for _, _, path, title, vec in rows:
+        if twice.count(title) > 1 and path:
+            title += f"   ({Path(path).name})"
+        out.append((path, title, ""))
+        if vec:
+            out.append((path, title + ", abliterated: fewer refusals", vec))
+    return out
+
+
+def say(text: str = "", end: str = "\n") -> None:
+    print(text, end=end, file=sys.stderr, flush=True)
+
+
+def ask_folder() -> Path | None:
+    """The folder with the models, as the user names it (typed, pasted or dragged into the window); None to quit."""
+    say("  Where are your models? Paste the folder here, or drag it into this window, and press Enter.")
+    say("  (No model yet? README.md says where to get one. Enter alone quits.)")
+    while True:
+        say("  Folder: ", end="")
+        given = sys.stdin.readline().strip().strip('"').strip()
+        if not given:
+            return None
+        folder = Path(os.path.abspath(os.path.expandvars(given)))
+        if folder.is_file():
+            folder = folder.parent
+        if not folder.is_dir():
+            say(f"  There is no folder {folder}")
+        elif not files(folder):
+            say(f"  There is no .basalt file in {folder}")
+        else:
+            return folder
+
+
+def choose() -> tuple[str, str] | None:
+    """The model to start and its control vector (or ""). The models folder beside start-basalt.bat first, else the one named last
+    time, else the user is asked for one; None to quit."""
+    folder, kept = ROOT / "models", FOLDER / "models-folder.txt"
+    if not files(folder):
+        try:
+            folder = Path(kept.read_text(encoding="utf-8").strip() or folder)
+        except (OSError, ValueError):
+            pass
+    asked = False
+    while True:
+        rows = choices(folder)
+        if not rows:
+            say(f"\n  There are no models in {folder}\n")
+        if not rows or asked:
+            named = ask_folder()
+            if named is None:
+                return None
+            folder, asked = named, False
+            try:
+                FOLDER.mkdir(exist_ok=True)
+                kept.write_text(str(folder), encoding="utf-8")
+            except OSError:
+                pass        # asked again next time
+            continue
+        say(f"\n  Basalt-4090: which model?\n  (from {folder})\n")
+        for i, (_, title, _) in enumerate(rows, 1):
+            say(f"  {i}  {title}")
+        say("  F  Models in another folder\n  Q  Quit\n")
+        while True:
+            say("  Your choice [1]: ", end="")
+            line = sys.stdin.readline()
+            pick = line.strip().lower() or ("1" if line else "q")
+            if pick == "q":
+                return None
+            if pick == "f":
+                asked = True
+                break
+            if pick.isdigit() and 1 <= int(pick) <= len(rows):
+                path, _, vec = rows[int(pick) - 1]
+                if path:
+                    return path, vec
+                say("  This download is not finished: run its command once more.")
+            else:
+                say(f"  Type a number from 1 to {len(rows)}, F or Q.")
+
+
+def for_batch(text: str) -> bytes:
+    """`text` as a batch file's `for /f` reads it: in the console's code page, a path outside that by its short name."""
+    if os.name != "nt":
+        return text.encode()
+    import ctypes
+    page = f"cp{ctypes.windll.kernel32.GetConsoleOutputCP() or ctypes.windll.kernel32.GetOEMCP()}"
+    out = []
+    for part in text.split("|"):
+        try:
+            out.append(part.encode(page))
+        except (UnicodeEncodeError, LookupError):
+            short = ctypes.create_unicode_buffer(1024)
+            ctypes.windll.kernel32.GetShortPathNameW(part, short, 1024)
+            out.append((short.value or part).encode("ascii", "replace"))
+    return b"|".join(out)
 
 
 def settings(path: str) -> dict:
@@ -136,7 +254,9 @@ def words(model: str, given: list[str]) -> str:
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--list":
-        print("\n".join(listed(sys.argv[2])))
+    if sys.argv[1] == "--choose":
+        got = choose()
+        if got:
+            sys.stdout.buffer.write(for_batch("|".join(got)) + b"\r\n")
     else:
         print(words(sys.argv[1], sys.argv[2:]))

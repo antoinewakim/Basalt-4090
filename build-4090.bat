@@ -75,7 +75,7 @@ if errorlevel 1 goto :no_ninja
 :have_ninja
 
 rem ---- configure. An Ada build names 89; target_arch.cmake takes 89, 120 and 121 and refuses anything else ----
-cmake -S "%ROOT%." -B "%BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=%ARCH% "-DBASALT_MODELS=qwen4exp;museglimmer" -DBASALT_PYTHON_ENV=OFF -DBUILD_TESTING=%TESTS% >> "%LOG%" 2>&1
+cmake -S "%ROOT%." -B "%BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=%ARCH% "-DBASALT_MODELS=qwen4exp;museglimmer;mistral5" -DBASALT_PYTHON_ENV=OFF -DBUILD_TESTING=%TESTS% >> "%LOG%" 2>&1
 if not "%ERRORLEVEL%"=="0" goto :configure_failed
 
 rem ---- build. -- -k 0 keeps ninja going past the first error so the log lists every failure at once ----

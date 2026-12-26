@@ -91,5 +91,60 @@ class StartSettings(unittest.TestCase):
         self.assertIn("Permission denied", self.said.getvalue())
 
 
+class Choose(unittest.TestCase):
+    """The menu: models in models/, else in the folder named last time, else the user is asked."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = Path(tmp.name).resolve()
+        self.root, self.far = self.top / "basalt", self.top / "My Mod\u00e8les"
+        (self.root / "models").mkdir(parents=True)
+        self.names = {"z-flash": "Qwen3.8-Flash-Next GSQ-RCO", "b-glimmer": "Muse Glimmer 1.5 30B NVFP4", "a-other": "Another Model"}
+        file = mock.Mock(side_effect=lambda path: mock.Mock(read=lambda _: S.json.dumps(
+            {"gguf_kv": {"general.name": self.names[Path(path).stem]}}).encode()))
+        for name, value in (("ROOT", self.root), ("FOLDER", self.root / "settings"), ("ModelFile", file),
+                            ("settings", lambda path: dict(VALUES)), ("vector", lambda path: "v.gguf" if "flash" in path else "")):
+            p = mock.patch.object(S, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def models(self, folder, *stems):
+        for stem in stems:
+            (folder / stem).mkdir(parents=True, exist_ok=True)
+            (folder / stem / f"{stem}.basalt").touch()
+
+    def choose(self, *lines):
+        self.said = io.StringIO()
+        with contextlib.redirect_stderr(self.said), mock.patch.object(S.sys, "stdin", io.StringIO("".join(f"{x}\n" for x in lines))):
+            return S.choose()
+
+    def test_the_menu_s_order_and_the_vector_s_line(self):
+        self.models(self.root / "models", *self.names)
+        self.assertEqual([t.split("  ")[0] for _, t, _ in S.choices(self.root / "models")],
+                         ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "Muse Glimmer 1.5", "Another Model"])
+        at = str(self.root / "models" / "z-flash" / "z-flash.basalt")
+        self.assertEqual(self.choose(""), (at, ""))
+        self.assertEqual(self.choose("9", "x", "2"), (at, "v.gguf"))
+        self.assertIn("abliterated", self.said.getvalue())
+        self.assertIsNone(self.choose("q"))
+
+    def test_the_user_is_asked_once_for_the_folder(self):
+        self.models(self.far, "b-glimmer")
+        at = (str(self.far / "b-glimmer" / "b-glimmer.basalt"), "")
+        self.assertEqual(self.choose(str(self.top / "nowhere"), str(self.root), f'"{self.far}"', "1"), at)
+        self.assertIn("There is no folder", self.said.getvalue())
+        self.assertIn("There is no .basalt file in", self.said.getvalue())
+        self.assertEqual(self.choose("1"), at)
+        self.assertNotIn("Folder:", self.said.getvalue())
+        self.assertIsNone(self.choose("f", ""))
+
+    def test_no_answer_and_an_unfinished_download_start_nothing(self):
+        self.assertIsNone(self.choose())
+        self.models(self.root / "models", "b-glimmer")
+        (self.root / "models" / "b-glimmer" / "b-glimmer.basalt.aria2").touch()
+        self.assertIsNone(self.choose("1", "q"))
+        self.assertIn("not finished", self.said.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
