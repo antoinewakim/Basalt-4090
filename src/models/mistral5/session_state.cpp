@@ -22,7 +22,7 @@
 namespace basalt::models::mistral5 {
 
 namespace {
-constexpr int kCellFormat = 0x4d35;   // a conversation image of this model's cells: the range's bytes as they lie
+constexpr int kCellFormat = 0x4d36;   // a conversation image of this model's cells: the ranges' bytes as they lie, one after the other
 }
 
 bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
@@ -354,25 +354,30 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
     if (positions < 0 || positions > backed_) return {model::Status::Error, "mistral5: positions that were never run"};
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
     kv.clear();
-    core::ConversationKv k;
-    k.format = kCellFormat;
-    k.page_size = 1;
-    k.cells = positions;
-    k.head_dim = cs_;
-    k.k.resize_for_overwrite((size_t) positions * (size_t) cs_);
-    if (!k.k.visit(0, k.k.size(), [&](uint8_t* p, size_t n, size_t at) {
-            return core::device_copy(p, cells_ + at, n, cudaMemcpyDeviceToHost) == cudaSuccess;
-        }))
-        return {model::Status::Error, "mistral5: reading the cells back failed"};
-    kv.push_back(std::move(k));
+    for (size_t i = 0; i <= idx_.size(); ++i) {   // the cells, then each cache's indexer keys
+        const uint8_t* const from = i ? idx_[i - 1] : cells_;
+        core::ConversationKv k;
+        k.format = kCellFormat;
+        k.page_size = 1;
+        k.cells = positions;
+        k.head_dim = i ? kIdxCell : cs_;
+        k.k.resize_for_overwrite((size_t) positions * (size_t) k.head_dim);
+        if (!k.k.visit(0, k.k.size(), [&](uint8_t* p, size_t n, size_t at) {
+                return core::device_copy(p, from + at, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+            }))
+            return {model::Status::Error, "mistral5: reading the cells back failed"};
+        kv.push_back(std::move(k));
+    }
     return {};
 }
 
 model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
-    if (kv.size() != 1 || kv[0].format != kCellFormat || kv[0].cells != positions || kv[0].head_dim != cs_ ||
-        kv[0].k.size() < (size_t) positions * (size_t) cs_)
-        return {model::Status::Error, "mistral5: a parked conversation has other cells"};
+    bool same = kv.size() == idx_.size() + 1;
+    for (size_t i = 0; same && i < kv.size(); ++i)
+        same = kv[i].format == kCellFormat && kv[i].cells == positions && kv[i].head_dim == (i ? kIdxCell : cs_) &&
+               kv[i].k.size() >= (size_t) positions * (size_t) kv[i].head_dim;
+    if (!same) return {model::Status::Error, "mistral5: a parked conversation has other cells"};
     if (model::Result r = ensured(std::max<int64_t>(positions, 1)); !r.ok()) return r;
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
     if (m_.tp2()) {
@@ -389,6 +394,11 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
             return ok1;
         }))
         return {model::Status::Error, "mistral5: writing the cells back failed"};
+    for (size_t i = 1; i < kv.size(); ++i)
+        if (!kv[i].k.visit(0, (size_t) positions * (size_t) kIdxCell, [&](const uint8_t* p, size_t n, size_t at) {
+                return core::device_copy(idx_[i - 1] + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;
+            }))
+            return {model::Status::Error, "mistral5: writing the indexer's keys back failed"};
     return {};
 }
 

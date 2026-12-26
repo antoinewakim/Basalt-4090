@@ -273,9 +273,14 @@ struct SdsaCache {
     /// The cell stride: a position's cells of every cache side by side in one range (core::PooledKv::add_cells), each
     /// cache's rows `cs` bytes apart; 0: each cache's rows packed on their own.
     int64_t cs = 0;
+    /// The stride of the indexer keys where each cache has a range of its own for them (kIdxCell); 0: they lie as `cs` says.
+    int64_t ics = 0;
 };
+/// A position's indexer key in a range of its own: every step scores every key, and 443,000 of them side by side are read twice as
+/// fast as one in every 6 KB cell.
+constexpr int64_t kIdxCell = ((int64_t) kIdxRowBytes + 15) / 16 * 16;
 constexpr int64_t kv_stride(const SdsaCache& c) { return c.cs ? c.cs : (int64_t) kv_row_bytes(c.fmt); }
-constexpr int64_t idx_stride(const SdsaCache& c) { return c.cs ? c.cs : (int64_t) kIdxRowBytes; }
+constexpr int64_t idx_stride(const SdsaCache& c) { return c.ics ? c.ics : c.cs ? c.cs : (int64_t) kIdxRowBytes; }
 
 /// The rows' keys and values (k, v: 256 values each at row r * ld) into their positions' cache rows.
 void kv_store(const float* k, const float* v, int64_t ld, const int32_t* pos, int rows, const SdsaCache& c, void* stream);
