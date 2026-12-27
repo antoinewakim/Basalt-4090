@@ -112,8 +112,10 @@ constexpr uint64_t kCardOnlySpare = 2560ull << 20; // ... beside the whole conte
 constexpr int kRelaySlots = 32;                    // ExpertTierSpec::relay_slots: 102 MiB
 constexpr int kTrickle = 48;                       // ExpertTierSpec::trickle: 153 MiB a window, about 6 ms of the bus
 constexpr int kPinPercent = 75;                    // of a Windows machine's RAM: at 50 a 64 GB one leaves 12 layers pageable
-constexpr float kLayerSlotWeights[29] = {1.412f, 1.412f, 1.412f, 1.265f, 1.353f, 1.294f, 1.0f,   0.971f, 1.088f, 0.824f,
-                                         0.882f, 0.824f, 0.912f, 0.853f, 1.0f,   0.735f, 0.971f, 0.794f, 1.059f, 1.0f,
-                                         0.941f, 0.735f, 0.794f, 0.794f, 0.824f, 0.824f, 0.971f, 1.059f, 1.9f};
+// Fitted to two recordings of choices (tools/route_sim.py), 9,300 tokens of chats: what counts is not the misses but the time the card waits
+// for the CPU, which only the layers with several misses at once make it do (a fifth of them; 14 to 16% less wait than equal misses gave).
+constexpr float kLayerSlotWeights[29] = {1.823f, 1.840f, 1.785f, 1.468f, 1.666f, 1.470f, 1.009f, 0.906f, 1.106f, 0.606f,
+                                         0.793f, 0.705f, 0.903f, 0.746f, 1.013f, 0.489f, 0.971f, 0.646f, 1.116f, 1.012f,
+                                         0.864f, 0.512f, 0.608f, 0.608f, 0.657f, 0.686f, 0.871f, 1.122f, 1.9f};
 
 }  // namespace basalt::models::mistral5

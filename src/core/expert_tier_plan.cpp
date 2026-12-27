@@ -15,6 +15,10 @@
 
 namespace basalt::core {
 
+namespace {
+constexpr int64_t kLendLevel = 24;   // a layer's slots beside those the card alone holds that a lend takes level by level (open_base)
+}
+
 void ExpertTier::recall(int layer, int64_t lo, int64_t n) {
     if (recall_.empty()) recall_.resize((size_t) n_layers_);
     std::vector<int32_t>& r = recall_[(size_t) layer];
@@ -486,11 +490,20 @@ bool ExpertTier::open_base(int64_t per_layer, std::string& err) {
     }
     const bool seg = s_.lend_segment > 0 && homes_.main == 0 && nb > 0 && core::vmm::supported();
     if (seg) {
-        // The arena's tail goes first, so a lend takes the deepest slot of every layer in turn: the layers with the most
-        // copies give up the most, down to a common level. The experts off the card then stay as even across the layers
-        // as the copies allow, and a prompt's staging (two layers of the most off the card) stays small.
+        // The arena's tail goes first, so a lend takes the last slots of every layer in proportion to what it has: a long chat's caches
+        // hold theirs for good, and the layers that were given more need them as much as before. The last kLevel slots go level by
+        // level: with few left the experts off the card stay even across the layers, and a prompt's staging (two layers of the most
+        // off the card) stays small.
+        const int64_t level = std::min<int64_t>(card_only_n_ + kLendLevel, nb / n_layers_);
+        const auto depth = [&](int32_t s) {   // slot k of a layer of n, where the layers' mean is m: level + (k - level) (m - level) / (n - level)
+            const int64_t k = k_of[(size_t) s], n = base_n(layer_of[(size_t) s]);
+            const double m = (double) nb / n_layers_;
+            return k <= level || n <= level ? (double) k : (double) level + (double) (k - level) * (m - (double) level) / (double) (n - level);
+        };
+        std::vector<double> at((size_t) nb);
+        for (int64_t s = 0; s < nb; ++s) at[(size_t) s] = depth((int32_t) s);
         std::stable_sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
-            const int64_t ka = k_of[(size_t) a], kb = k_of[(size_t) b];
+            const double ka = at[(size_t) a], kb = at[(size_t) b];
             return ka != kb ? ka < kb : layer_of[(size_t) a] < layer_of[(size_t) b];
         });
         phys_.resize((size_t) nb);
