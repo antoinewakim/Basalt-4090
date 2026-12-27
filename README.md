@@ -11,6 +11,9 @@ of RAM it runs
 
 behind an OpenAI- and Anthropic-compatible API, with a web page to chat in. All four read pictures.
 
+**New in 4090.5:** Qwen4-35B-A3B is tuned for this card, Mistral 5 Nano writes 20 to 30% faster in very long chats, Muse Glimmer reads
+pictures correctly again, and a loading model no longer holds up your other programs. [All changes](../../releases/tag/v0.11.0-4090.5).
+
 <img alt="The Basalt-4090 page with Mistral 5 Nano: 390.7 tokens per second at that moment, 216.6 on average over 35 requests, in a chat of 107,040 tokens" src="docs/assets/speed/page-mistral-5-nano.webp" width="860">
 
 *Mistral 5 Nano in daily use: 216.6 tokens/s on average over 35 requests, the last of them in a chat of 107,000 tokens.*
@@ -39,6 +42,7 @@ A long chat stays quick. Eight facts were hidden in each of these texts, and all
 | 989K | 133 s | 7,454 | 208 | 8 of 8 |
 
 A new message in such a chat does not read it again: in one of 444K tokens the first word comes after 0.5 s, or 1.3 s with 4,400 new tokens.
+The same three questions behind 443K tokens were answered at 192, 197 and 202 tokens/s; release 4090.4 wrote 157, 154 and 178.
 
 ### Qwen4-35B-A3B (UD-Q4_K_XL, 1M context)
 
@@ -68,7 +72,7 @@ In daily use expect about 175 to 195 tokens/s. The first minutes after a start c
 In daily use expect about 130 to 160 tokens/s. All of it fits on the card.
 
 The JSON lists are a best case: the engine guesses most of such text ahead. Flash-Next and Muse Glimmer were measured with release 4090.3;
-checked again, this version is as fast. Every run and the method: [docs/rtx-4090.md](docs/rtx-4090.md#measured).
+in this version's tests they read long prompts at the same speeds. Every run and the method: [docs/rtx-4090.md](docs/rtx-4090.md#measured).
 
 ## Quality
 
@@ -80,6 +84,7 @@ far two predictions are apart; 0 is identical.
 | Flash-Next | this version with 4090.3's kernels, ten documents | 0.012 | 0.011 |
 | Mistral 5 Nano | a prompt read at once with the same prompt read word by word | 0.090 | 0.095 |
 | Muse Glimmer | this version with a full-precision reading, 24 chats | 0.0095 (4090.3: 0.0092) | ± 0.0004 |
+| Qwen4-35B-A3B | a prompt read at once with the same prompt read word by word | 0.133 (4090.4: 0.150) | not measured |
 
 How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](docs/rtx-4090.md#quality).
 
@@ -92,7 +97,8 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
 | Its other IQ packs, IQ3_S among them | Should work, untested as whole packs. A third of the IQ3_XXS pack's layers are IQ3_S already |
 | Mistral 5 Nano Preview, MXFP4 | **Tested** |
 | Muse Glimmer 1.5 30B, NVFP4 | **Tested** |
-| Qwen4-35B-A3B, UD-Q4_K_XL | **Tested** |
+| Qwen4-35B-A3B, UD-Q4_K_XL | **Tested**, tuned since 4090.5 |
+| Pictures | **Tested** with all four models. For Muse Glimmer use 4090.5 or newer: 4090.4 misreads them |
 | Other cards, Basalt's other models | Not supported in this version |
 
 ## What you need
@@ -114,7 +120,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
 ## Install
 
 1. **Download** the Windows zip from [Releases](../../releases/latest) and extract it to a short path such as `C:\basalt-4090`.
-   (Or [build it](#build-from-source).) Mistral 5 Nano needs release 4090.4 or newer.
+   (Or [build it](#build-from-source).) To update, extract into a new folder and point the start file at your models; the old one keeps working.
 2. **Get a model:**
    - **Mistral 5 Nano Preview**, 59 GB: `Mistral-5-Nano-Preview-MXFP4.basalt` from
      [jesdga/Mistral-5-Nano-Basalt](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt).
@@ -133,12 +139,20 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
 3. **Double-click `start-basalt.bat`** and pick the model. The first start installs the Python packages (about 100 MB). Models in the
    `models` folder beside it are found; otherwise it asks once where yours are. You can also drop a `.basalt` file on it.
 
-When the model is ready, the page <http://127.0.0.1:8080> opens in your browser. Programs connect to `http://127.0.0.1:8080/v1`. Close the window to stop it.
+When the model is ready, the page <http://127.0.0.1:8080> opens in your browser. Programs connect to `http://127.0.0.1:8080/v1`. Close the
+window to stop it. You can start another model right away: it waits, up to 12 seconds, until Windows has the first one's memory back.
 
 ### Settings
 
 `start-basalt.bat` picks settings for your model and keeps them in `settings\MODEL.json`. To change them, click the **cogwheel** on Basalt's
 page (or open the file in Notepad), save, close Basalt and start it again. Delete the file to get the automatic settings back.
+
+| Model | Longest chat it is set to |
+|---|---:|
+| Mistral 5 Nano, Qwen4-35B-A3B | 1,048,576 tokens |
+| Flash-Next, Muse Glimmer | 262,144 tokens |
+
+These long limits do not slow short chats down. A settings file made by an older release keeps its own limit; delete it to get these.
 
 **Fewer refusals (Flash-Next, optional):** if you have a control vector made for it (a small `.gguf`), put it beside the model. The start
 file then lists the model a second time, right below itself, as "abliterated". The vector is not part of this download.
@@ -152,6 +166,7 @@ Flags win over the file: `start-basalt.bat MODEL.basalt --port 8081`. All settin
 | `The CUDA 13 libraries were not found` | Install the CUDA Toolkit 13 and start again |
 | `no kernel image is available` | The card is not an RTX 40-series |
 | It runs out of memory | Close other programs, games and engines, or add `--max-context 65536` |
+| `the model closed before is still giving its memory back` | Nothing: it goes on by itself after some 10 seconds |
 | It is much slower than above | Check that nothing else uses the GPU or most of the RAM, and that the start log shows 0% of the experts on `file (SSD)` |
 | Something else | Run `bin\basalt.exe doctor`: it names what is missing |
 
@@ -168,6 +183,12 @@ The short version; each with its measured effect in [docs/rtx-4090.md](docs/rtx-
   model loads, other programs' reads from the drive go first: opening one takes half a second then, not four and a half.
 - **Long chats are not read twice.** Points to resume from stay spread along the chat, so a message changed in its middle, or another thinking level,
   does not make the model read hundreds of thousands of tokens again.
+- **Mistral in very long chats.** Every token looks up the 2,048 most relevant places in the whole chat. That search now runs over keys that lie
+  side by side, with a threshold from a sample and an exact choice, and the chat's memory takes its room from the experts that are missed least.
+- **Qwen4-35B-A3B's own kernels.** Its Q5_K and Q6_K experts are read on the fast prompt path, and its output head looks through 248,320 words in a
+  2-bit copy first and computes only the best ones exactly.
+- **One model after another.** A start waits for the memory of the model closed just before it. Started too early, Mistral wrote 70 tokens/s
+  instead of 220 until its next start.
 - **Decode kernels bound by the card's memory,** not by its cores, and drafts kept only while they pay.
 - **Flash-Next's n-gram table** in the RAM no program uses, **Mistral's image encoder** streamed from the SSD only while it reads a picture.
 
