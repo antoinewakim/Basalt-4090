@@ -323,6 +323,8 @@ void idx_topk(const float* scores, int64_t ld, const int32_t* pos, int rows, int
 int idx_select_rows(int top_k, int64_t max_keys, size_t scratch_bytes);
 void idx_select(const float* qf, const float* qw, const int32_t* pos, int rows, int heads, int top_k, const SdsaCache& c, int64_t max_keys,
                 int32_t* sel, void* scratch, void* stream);
+/// One row's selection `sel` [top_k] taken over by the next position: its middle key leaves and *pos goes at the end.
+void idx_sel_next(int32_t* sel, const int32_t* pos, int top_k, void* stream);
 /// Bytes of scratch for idx_topk with at most `rows` rows and `max_keys` keys: the candidates of a long row split over blocks.
 size_t idx_topk_scratch_bytes(int rows, int top_k, int64_t max_keys);
 /// Bytes of attention scratch for `rows` rows attending to at most top_k of at most `max_keys` keys.

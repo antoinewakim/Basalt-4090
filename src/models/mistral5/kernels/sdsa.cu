@@ -856,6 +856,25 @@ void idx_scores(const float* qf, const float* qw, const int32_t* pos, int rows, 
     check("idx_scores");
 }
 
+// One row's selection for the position after it: the middle key leaves, the new position goes at the end (the order stays ascending).
+__global__ void __launch_bounds__(256) idx_sel_next_kernel(int32_t* __restrict__ sel, const int32_t* __restrict__ pos, int top_k) {
+    bk::pdl_wait();
+    const int from = top_k / 2 + threadIdx.x;
+    int32_t v[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) v[i] = from + 256 * i + 1 < top_k ? sel[from + 256 * i + 1] : *pos;
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+        if (from + 256 * i < top_k) sel[from + 256 * i] = v[i];
+}
+
+void idx_sel_next(int32_t* sel, const int32_t* pos, int top_k, void* stream) {
+    if (top_k > 4096) throw std::runtime_error("mistral5 idx_sel_next: top_k");
+    bk::launch_pdl(idx_sel_next_kernel, dim3(1), dim3(256), 0, (cudaStream_t) stream, sel, pos, top_k);
+    check("idx_sel_next");
+}
+
 int idx_select_rows(int top_k, int64_t max_keys, size_t scratch_bytes) {
     if (max_keys < kFuseMinKeys || top_k > kFuseList / 2 || !samp_select_fits(idx_fuse_final_kernel)) return 0;
     int rows = kFuseRows;

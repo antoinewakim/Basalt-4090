@@ -66,12 +66,15 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
             body(w_, rows, head, keys, true, -1, vhead);
         } else {
             const uint64_t key = single_window_graph_key(keys, ex->all_on_card(), head, rows, vhead, drop_tail_);
+            const auto all = [&] {
+                embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                body(w_, rows, head, keys, true, -1, vhead);
+            };
             auto it = graphs_.find(key);
             if (it != graphs_.end()) {
                 ok = it->second.launch(stream_, err);
             } else if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct, as does one whose graph found no device memory
-                embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
-                body(w_, rows, head, keys, true, -1, vhead);
+                all();
             } else {
                 // Keep only the active keys bucket's captured graphs so dead past buckets never pin VRAM.
                 bool stale_bucket = false;
@@ -81,10 +84,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                 core::CapturedGraph gr;
                 ok = gr.begin(stream_, err);
                 if (ok) {
-                    record(gr, stream_, [&] {
-                        embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
-                        body(w_, rows, head, keys, true, -1, vhead);
-                    });
+                    record(gr, stream_, all);
                     using Priority = core::CapturedGraph::Priority;
                     ok = gr.end(stream_, err, ex->peer() ? Priority::Launch : Priority::Captured) && gr.launch(stream_, err);
                 }
@@ -96,8 +96,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                     (void) cudaStreamSynchronize(stream_);
                     evict_graphs();
                     nocapture_.insert(key);
-                    embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
-                    body(w_, rows, head, keys, true, -1, vhead);
+                    all();
                     ok = true;
                 }
             }
@@ -246,8 +245,8 @@ void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const
 // The sparse attention of the rows' inputs `x` (positions `pos`, keys below `keys`) into `out`. In a batch window each
 // segment's rows read its session's cache (layer `state`) up to its own keys' bound.
 void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
-                   int64_t keys, float* out, bool xq, int state) {
-    sdsa_keys(w, s, c, x, rows, pos, false, xq, state);
+                   int64_t keys, float* out, bool xq, int state, bool same_keys) {
+    sdsa_keys(w, s, c, x, rows, pos, same_keys, xq, state);
     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows;
     const int H = g_.idx_heads;
     const float scale = 1.0f / std::sqrt((float) g_.head_dim);
@@ -310,7 +309,10 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
                                  w.att + (size_t) g0 * qd, stream_);
         }
     };
-    if (segs_.empty() || state == -1) {
+    if (same_keys) {   // one row after the one whose selection w.sel holds: that selection and the new key
+        idx_sel_next(w.sel, pos, g_.top_k, stream_);
+        sdsa_attend_q8_1(w.proj, ld, pos, w.sel, 1, g_.n_head, g_.top_k, scale, c, keys, w.attn_scr, w.xq, stream_);
+    } else if (segs_.empty() || state == -1) {
         attend(c, 0, rows, keys);
     } else {
         // each segment's indexer picks into its rows of w.sel, then one attention over every row, each on its own

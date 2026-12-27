@@ -2,6 +2,7 @@
 // reads the next token's embedding and the model's final state there) and its chain of drafts after an anchor.
 #include "models/mistral5/session_internal.hpp"
 
+#include "basalt/core/diag.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/log.hpp"
 #include "basalt/kernels/mx_screen.hpp"
@@ -177,7 +178,9 @@ void Session::draft_chain(int n, int64_t keys) {
         }
         cudaEventRecord(join_ev_, side_);
         bk::rms_norm_rows(ds_.x, mt.attn_norm, 1, E, eps, w.xa, stream_);
-        sdsa(w, mt.sdsa, mtp_cache_, w.xa, 1, pos, keys, w.upd);
+        // behind a long chat the later drafts attend to the first one's keys (and their own): a search each would read them all again
+        static const int64_t kSameFrom = (int64_t) core::exp_flag("draft_sel", 65536);
+        sdsa(w, mt.sdsa, mtp_cache_, w.xa, 1, pos, keys, w.upd, false, -1, j > 0 && kSameFrom > 0 && keys >= kSameFrom);
         bk::add_rms_norm(ds_.x, w.upd, nullptr, mt.ffn_norm, 1, E, eps, ds_.res, w.xf, stream_);
         window_mlp(w, mt.moe.sh_up, mt.moe.sh_down, 1);
         cudaStreamWaitEvent(stream_, join_ev_, 0);
@@ -193,7 +196,7 @@ void Session::draft_chain(int n, int64_t keys) {
     }
 }
 
-model::Result Session::draft_ready(int64_t pos, int& n) {
+model::Result Session::draft_ready(int64_t pos, int& n, bool later) {
     ds_.pending = 0;
     if (!m_.mtp()) return {model::Status::NotImplemented, "mistral5: drafting is off (--spec below 2)"};
     n = std::min({n, m_.drafts(), kMaxDrafts});
@@ -203,7 +206,7 @@ model::Result Session::draft_ready(int64_t pos, int& n) {
     }
     std::string err;
     if (!prompt_end(err)) return {model::Status::Error, "mistral5: " + err};
-    if (stale_ || !settle(pos, err) || mtp_next_ != pos - 1) n = 0;   // the next window refuses; no state for the row before
+    if (stale_ || !settle(pos, err, later) || mtp_next_ != pos - 1) n = 0;   // the next window refuses; no state for the row before
                                                                       // the anchor
     if (stale_ && !err.empty()) basalt::log::warn("basalt mistral5", "the conversation must start over: %s", err.c_str());
     return {};
@@ -211,8 +214,16 @@ model::Result Session::draft_ready(int64_t pos, int& n) {
 
 model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     if (m_.tp2()) return draft_begin_tp2(anchor, pos, n);
-    if (model::Result r = draft_ready(pos, n); !r.ok() || n == 0) return r;
     std::string err;
+    const bool later = drafted_ev_ != nullptr;   // the states' commit behind the drafts, while the host reads them
+    if (model::Result r = draft_ready(pos, n, later); !r.ok() || n == 0) {
+        if (!commit_later(err)) return {model::Status::Error, "mistral5: " + err};
+        return r;
+    }
+    struct Later {
+        Session& s;
+        ~Later() { std::string e; (void) s.commit_later(e); }
+    } on_error{*this};
     for (int j = 0; j < kMaxDrafts; ++j) ds_.io_h[j] = (int32_t) (pos - 1 + j);
     ds_.io_h[kMaxDrafts] = anchor;
     m_.draft_ctx(nullptr, 0, anchor, stream_);
@@ -244,6 +255,10 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     }
     cudaMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_);
     cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_);
+    if (later) {
+        cudaEventRecord(drafted_ev_, stream_);
+        if (!commit_later(err)) return {model::Status::Error, "mistral5: " + err};
+    }
     ds_.pending = n;
     return {};
 }
@@ -253,8 +268,13 @@ model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, c
     n = 0;
     if (!m_.mtp()) return {model::Status::NotImplemented, "mistral5: drafting is off (--spec below 2)"};
     if (ds_.pending == 0) return {};
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the drafter failed"};
     std::string err;
+    if (drafted_ev_) {   // while the drafts run: the next window's expert tables (its own call finds them in place)
+        if (!m_.experts()->begin_window(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
+        if (core::window_sync::host_sync(drafted_ev_) != cudaSuccess) return {model::Status::Error, "mistral5: the drafter failed"};
+    } else if (cudaStreamSynchronize(stream_) != cudaSuccess) {
+        return {model::Status::Error, "mistral5: the drafter failed"};
+    }
     if (m_.experts()->failed(err)) return {model::Status::Error, "mistral5: the drafter: " + err};
     n = std::min(ds_.pending, max_n);
     for (int i = 0; i < n; ++i) {

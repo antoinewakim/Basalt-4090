@@ -316,8 +316,10 @@ private:
     bool evict_graphs(int64_t keep_keys = -1);
     // session.cpp
     void* alloc(size_t bytes, bool& ok);
-    bool settle(int64_t pos, std::string& err);
-    bool settle_one(int64_t pos, std::string& err);   // settle() on one card
+    bool settle(int64_t pos, std::string& err, bool later = false);
+    bool settle_one(int64_t pos, std::string& err, bool later);   // settle() on one card; `later`: the states' commit waits for commit_later()
+    void commit_rows(int n, int rows, bool inplace);
+    bool commit_later(std::string& err);
     /// The cells of `positions` positions backed (and the state with the first): false with `err`, `refused` when the
     /// pool or the card is short (nothing changed).
     bool ensure(int64_t positions, bool& refused, std::string& err);
@@ -345,7 +347,7 @@ private:
     // the mark is kept there: `marked` names those.
     void running_view(core::RunningState& st, bool marked) const;
     void sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos, int64_t keys,
-              float* out, bool xq = false, int state = -1);
+              float* out, bool xq = false, int state = -1, bool same_keys = false);
     void sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
                    bool keys_only, bool xq = false, int state = -1);
     void moe(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, float* out);
@@ -367,7 +369,7 @@ private:
     bool mtp_history(Work& w, int64_t pos0, int rows, const int32_t* next, const float* h, std::string& err);
     void draft_chain(int n, int64_t keys);
     /// The checks before a chain of `n` drafts at `pos` (its state settled to pos): the drafts it can make (0: none).
-    model::Result draft_ready(int64_t pos, int& n);
+    model::Result draft_ready(int64_t pos, int& n, bool later = false);
     void draft_rows(int rows, int n, int64_t keys);
 
     // session_tp2.cpp: --gpu-mode tensor; the second card's own buffers, streams and state (the first card's are the
@@ -496,6 +498,12 @@ private:
     bool win_inplace_ = false;   // the window's one row updated the kept states in place: settle has nothing to copy
     int win_row0_ = 0;                       // its first row in the window it shared with other sessions
     std::vector<int32_t> win_tok_;           // its tokens
+    // What the card does while the host decides (one slot): behind a window's picks the drafter's caches take the window's rows, whichever
+    // are kept; behind the drafts the states' commit and the next window's expert tables.
+    cudaEvent_t picked_ev_ = nullptr, drafted_ev_ = nullptr;
+    int64_t ahead_at_ = -1;                  // the rows' first position, -1: none; ahead_rows_ of them
+    int ahead_rows_ = 0;
+    struct { int n = 0, rows = 0; bool inplace = false; } later_;   // a commit that waits (n > 0)
     int64_t mtp_next_ = 0;                   // the MTP caches hold earlier positions, h_last_ holds this row
     Drafts ds_;
     int32_t *pick_ = nullptr, *pick_h_ = nullptr, *io_h_ = nullptr;

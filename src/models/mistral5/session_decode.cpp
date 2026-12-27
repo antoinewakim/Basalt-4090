@@ -140,7 +140,15 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
         if (!want) continue;
         bool compact = false;
         const int32_t* p = draw(r, row0, head, stream_, err, &compact);
-        if (!p || core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the pick failed"};
+        // while the host reads the picks: the drafter's caches take all of the window's rows (settle_one() keeps the ones that stand)
+        const bool ahead = p && picked_ev_ && t0 == 0 && last && !r.logits && !r.prompt_rows && r.tokens && n <= kRows && m_.mtp() && mtp_next_ == r.pos - 1 && r.pos > 0;
+        if (ahead) {
+            cudaEventRecord(picked_ev_, stream_);
+            if (!mtp_history(w_, r.pos - 1, n, win_tok_.data(), h_last_, err)) return {model::Status::Error, "mistral5: " + err};
+            ahead_at_ = r.pos - 1, ahead_rows_ = n;
+        }
+        if (!p || (ahead ? core::window_sync::host_sync(picked_ev_) : core::window_sync::host_sync(stream_)) != cudaSuccess)
+            return {model::Status::Error, "mistral5: the pick failed"};
         if (compact && std::any_of(p, p + head, [](int32_t id) { return id < 0; })) {
             p = draw(r, row0, head, stream_, err, nullptr);
             if (!p || core::window_sync::host_sync(stream_) != cudaSuccess)
@@ -163,7 +171,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
                 return {model::Status::Error, "mistral5: the tensor pair's window failed"};
             }
         }
-    } else if (core::window_sync::host_sync(stream_) != cudaSuccess) {
+    } else if (ahead_at_ < 0 && core::window_sync::host_sync(stream_) != cudaSuccess) {
         return {model::Status::Error, "mistral5: the window failed"};
     }
     stale_ = false;

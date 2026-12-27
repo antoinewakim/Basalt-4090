@@ -4,6 +4,7 @@
 
 #include "basalt/core/alloc_granule.hpp"
 #include "basalt/core/device_take.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/expert_plan.hpp"
@@ -402,6 +403,8 @@ Session::~Session() {
     if (backed_ > 0) pk_.trim(0, m_.kv_pool());
     for (cudaEvent_t& e : stage_ev_)
         if (e) cudaEventDestroy(e);
+    for (cudaEvent_t e : {picked_ev_, drafted_ev_})
+        if (e) cudaEventDestroy(e);
     graphs_.clear();
     ds_.graphs.clear();
     for (void* p : bufs_) cudaFree(p);
@@ -467,6 +470,12 @@ bool Session::init(std::string& err) {
         pinned_.push_back(h);
         ds_.io_h = (int32_t*) h;
         ds_.lp_h = (float*) h + 64;
+        if (m_.slots() == 1 && core::exp_flag("ahead", 1) != 0 &&
+            (cudaEventCreateWithFlags(&picked_ev_, cudaEventDisableTiming) != cudaSuccess ||
+             cudaEventCreateWithFlags(&drafted_ev_, cudaEventDisableTiming) != cudaSuccess)) {
+            err = "cannot create an event";
+            return false;
+        }
     }
     draws_.init(g_.n_vocab, [this](size_t bytes) {
         bool k = true;
@@ -489,16 +498,56 @@ int64_t Session::keys_of(int64_t last) const {
 // The last window's first `kept` rows (its position says how many) into the kept DeltaProduct states, and the MTP
 // block's caches of the positions whose next token is now known.
 // Once the state moves on the session is stale until all of it has: settling the same rows again would apply them twice.
-bool Session::settle(int64_t pos, std::string& err) {
+bool Session::settle(int64_t pos, std::string& err, bool later) {
     try {
-        return m_.tp2() ? settle_tp2(pos, err) : settle_one(pos, err);
+        return m_.tp2() ? settle_tp2(pos, err) : settle_one(pos, err, later);
     } catch (const std::exception& e) {
         err = e.what();
         return false;
     }
 }
 
-bool Session::settle_one(int64_t pos, std::string& err) {
+// The recurrent states after a window's first `n` of `rows` rows.
+void Session::commit_rows(int n, int rows, bool inplace) {
+    const GdpShape& gs = g_.gdp;
+    const int64_t cc = gs.conv_cols();
+    const int stride = rows > kRows ? kSoloRows : kRows;
+    if (n < rows && stride > kRows) {
+        // The multi-layer replay uses the batch stride. Replay a wider partial record one layer at a time.
+        const size_t sf = (size_t) gs.heads * kGdpV * kGdpK;
+        for (int l = 0; l < g_.gdp_layers(); ++l) {
+            const size_t first = (size_t) l * stride;
+            gdp_commit(rec_conv_ + first * cc, rec_ab_ + first * gs.heads * (1 + gs.n), gs_ + l * sf, 1, n, gs, stream_);
+        }
+    } else if (n < rows) {
+        gdp_commit(rec_conv_, rec_ab_, gs_, g_.gdp_layers(), n, gs, stream_);
+    } else if (inplace) {
+        // The one-row window updated gs_ in place; gs_win_ was not written.
+    } else if (graphs_.empty()) {
+        // Batch windows read both addresses from the segment table staged each time.
+        // Once a solo graph captures them the two buffers must stay in their roles.
+        std::swap(gs_, gs_win_);
+    } else {
+        cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_);
+    }
+    gdp_conv_commit(rec_in_, cc, (int64_t) stride * cc, gconv_, g_.gdp_layers(), n, gs, stream_);
+}
+
+bool Session::commit_later(std::string& err) {
+    const auto c = std::exchange(later_, {});
+    if (c.n == 0) return true;
+    try {
+        commit_rows(c.n, c.rows, c.inplace);
+        return check(err);
+    } catch (const std::exception& e) {
+        err = e.what();
+        stale_ = true;
+        return false;
+    }
+}
+
+bool Session::settle_one(int64_t pos, std::string& err, bool later) {
+    const int64_t ahead = std::exchange(ahead_at_, -1);
     if (pos == 0) {   // a new conversation
         win_rows_ = 0;
         mtp_next_ = 0;
@@ -522,32 +571,12 @@ bool Session::settle_one(int64_t pos, std::string& err) {
     const int n = (int) kept;
     const bool was_stale = std::exchange(stale_, true);
     m_.experts()->settle_rows(win_row0_, n);
-    const GdpShape& gs = g_.gdp;
-    const int64_t cc = gs.conv_cols();
-    const int stride = win_rows_ > kRows ? kSoloRows : kRows;
-    if (n < win_rows_ && stride > kRows) {
-        // The multi-layer replay uses the batch stride. Replay a wider partial record one layer at a time.
-        const size_t sf = (size_t) gs.heads * kGdpV * kGdpK;
-        for (int l = 0; l < g_.gdp_layers(); ++l) {
-            const size_t first = (size_t) l * stride;
-            gdp_commit(rec_conv_ + first * cc, rec_ab_ + first * gs.heads * (1 + gs.n), gs_ + l * sf, 1, n, gs, stream_);
-        }
-    } else if (n < win_rows_) {
-        gdp_commit(rec_conv_, rec_ab_, gs_, g_.gdp_layers(), n, gs, stream_);
-    } else if (win_inplace_) {
-        // The one-row window updated gs_ in place; gs_win_ was not written.
-    } else if (graphs_.empty()) {
-        // Batch windows read both addresses from the segment table staged each time.
-        // Once a solo graph captures them the two buffers must stay in their roles.
-        std::swap(gs_, gs_win_);
-    } else {
-        cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_);
-    }
-    gdp_conv_commit(rec_in_, cc, (int64_t) stride * cc, gconv_, g_.gdp_layers(), n, gs, stream_);
+    if (later) later_ = {n, win_rows_, win_inplace_};
+    else commit_rows(n, win_rows_, win_inplace_);
     if (m_.mtp()) {
         // the rows whose next token is known: the row before the window (h_last_) and the kept rows but the last
         const int64_t from = std::max(mtp_next_, win_pos_ - 1), to = win_pos_ + n - 1;   // [from, to)
-        if (from < to) {
+        if (from < to && !(ahead == from && to - from <= ahead_rows_)) {
             // State i predicts token i+1. The previous state sits immediately before the window's taps.
             const size_t first = (size_t) (from + 1 - win_pos_);
             const float* h = h_last_ + first * g_.n_embd;
