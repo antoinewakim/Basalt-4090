@@ -5,10 +5,11 @@
 of RAM it runs
 
 - **Qwen3.8-Flash-Next**, a 125B mixture-of-experts model,
-- **Mistral 5 Nano**, a 95B mixture-of-experts model with a context of 1 million tokens, and
+- **Mistral 5 Nano**, a 95B mixture-of-experts model with a context of 1 million tokens,
+- **Qwen4-35B-A3B**, a small and quick mixture-of-experts model, also with 1 million tokens, and
 - **Muse Glimmer 1.5 30B**, Meta's dense model,
 
-behind an OpenAI- and Anthropic-compatible API, with a web page to chat in. All three read pictures.
+behind an OpenAI- and Anthropic-compatible API, with a web page to chat in. All four read pictures.
 
 <img alt="The Basalt-4090 page with Mistral 5 Nano: 390.7 tokens per second at that moment, 216.6 on average over 35 requests, in a chat of 107,040 tokens" src="docs/assets/speed/page-mistral-5-nano.webp" width="860">
 
@@ -25,17 +26,28 @@ Tokens per second on an RTX 4090 with a Ryzen 9 7950X, 64 GB RAM and Windows 11.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-mistral-5-nano-dark.svg">
-  <img alt="Mistral 5 Nano in tokens per second. Decode: conversation 205, prose 212, a long JSON list 998. Prefill: 1K tokens 1,628, 4K 4,495, 8K 6,308, 16K 9,090, 64K 10,661" src="docs/assets/speed/speed-mistral-5-nano-light.svg" width="860">
+  <img alt="Mistral 5 Nano in tokens per second. Decode: conversation 225, prose 225, a long JSON list 962. Prefill: 1K tokens 1,786, 4K 4,660, 8K 6,406, 16K 9,102, 64K 10,613" src="docs/assets/speed/speed-mistral-5-nano-light.svg" width="860">
 </picture>
 
 A long chat stays quick. Eight facts were hidden in each of these texts, and all were found:
 
 | Text | First word | Prefill | Decode | Facts found |
 |---|---:|---:|---:|---:|
-| 120K tokens | 12 s | 10,130 | 195 | 8 of 8 |
-| 254K | 26 s | 9,740 | 217 | 8 of 8 |
-| 509K | 60 s | 8,560 | 191 | 8 of 8 |
-| 1,019K | 204 s | 5,000 | 161 | 8 of 8 |
+| 72K tokens | 7 s | 10,136 | 219 | 8 of 8 |
+| 254K | 26 s | 9,876 | 231 | 8 of 8 |
+| 447K | 49 s | 9,170 | 199 | 8 of 8 |
+| 989K | 133 s | 7,454 | 208 | 8 of 8 |
+
+A new message in such a chat does not read it again: in one of 444K tokens the first word comes after 0.5 s, or 1.3 s with 4,400 new tokens.
+
+### Qwen4-35B-A3B (UD-Q4_K_XL, 1M context)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/speed/speed-qwen4-35b-dark.svg">
+  <img alt="Qwen4-35B-A3B in tokens per second. Decode: conversation 273, prose 228, a long JSON list 601. Prefill: 512 tokens 5,299, 2K 10,989, 8K 14,777, 16K 16,262, 32K 16,367" src="docs/assets/speed/speed-qwen4-35b-light.svg" width="860">
+</picture>
+
+The quickest of the four. A text of 992K tokens was read in 81 s, all eight facts in it were found, and the answer came at 275 tokens/s.
 
 ### Qwen3.8-Flash-Next (125B, GSQ-RCO IQ3_XXS, 256K context)
 
@@ -80,7 +92,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
 | Its other IQ packs, IQ3_S among them | Should work, untested as whole packs. A third of the IQ3_XXS pack's layers are IQ3_S already |
 | Mistral 5 Nano Preview, MXFP4 | **Tested** |
 | Muse Glimmer 1.5 30B, NVFP4 | **Tested** |
-| Qwen4-35B-A3B | Runs on Flash-Next's code; not tuned yet. Hopefully next |
+| Qwen4-35B-A3B, UD-Q4_K_XL | **Tested** |
 | Other cards, Basalt's other models | Not supported in this version |
 
 ## What you need
@@ -92,6 +104,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
   |---|---|---:|
   | Mistral 5 Nano | 64 GB, about 47 GB of it free at the start. With less free it runs much slower | 59 GB |
   | Flash-Next | 64 GB. With 32 GB a long prompt takes 10 seconds and more | 80 to 88 GB |
+  | Qwen4-35B-A3B | 32 GB should do | 38 GB |
   | Muse Glimmer | 16 GB should do | 18 GB |
 - **Windows** 10 (1903+) or 11, x64. Linux should build too, but is untested here.
 - **[CUDA Toolkit 13](https://developer.nvidia.com/cuda-downloads).**
@@ -107,6 +120,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
      [jesdga/Mistral-5-Nano-Basalt](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt).
    - **Muse Glimmer 1.5 30B**, 18 GB: `Muse-Glimmer-1.5-30B-NVFP4.basalt` from
      [jesdga/Muse-Glimmer-1.5-Basalt](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt).
+   - **Qwen4-35B-A3B**, 38 GB: made from its GGUF with `tools/convert/convert.py` ([how](docs/model-file.md)).
    - **Qwen3.8-Flash-Next**, ready-made, 88 GB: an IQ pack from
      [jesdga/Qwen3.8-Flash-Next-Basalt](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt). Its quantization differs from the one
      measured above. Not the NVFP4 pack: its experts do not fit 64 GB.
@@ -150,7 +164,10 @@ The short version; each with its measured effect in [docs/rtx-4090.md](docs/rtx-
 - **Experts between card, RAM and CPU.** The card's cache keeps learning also where Windows does not let RAM be pinned, short prompts share
   their experts between CPU and PCIe so that both finish together, and the answer starts before the cache is refilled. Mistral's most used
   experts live on the card alone, which leaves 3.6 GB more RAM to other programs.
-- **Room for other programs.** Mistral counts what your browser and desktop already hold on the card, and gives some back when they grow.
+- **Room for other programs.** Mistral counts what your browser and desktop already hold on the card, and gives some back when they grow. While a
+  model loads, other programs' reads from the drive go first: opening one takes half a second then, not four and a half.
+- **Long chats are not read twice.** Points to resume from stay spread along the chat, so a message changed in its middle, or another thinking level,
+  does not make the model read hundreds of thousands of tokens again.
 - **Decode kernels bound by the card's memory,** not by its cores, and drafts kept only while they pay.
 - **Flash-Next's n-gram table** in the RAM no program uses, **Mistral's image encoder** streamed from the SSD only while it reads a picture.
 
@@ -168,7 +185,6 @@ Clone to a short path: a long one breaks the CUDA compiler on Windows. It builds
 ## Known limits
 
 - **Tested on one PC.** It adapts to the card's free memory, the RAM, the processor and the PCIe link, but other machines are untried.
-- **Loading a big model can freeze the desktop for a moment,** while tens of gigabytes of RAM are filled and pinned.
 - **Flash-Next reads a new prompt slower the first time,** above all in the first quarter minute after a start: it looks up 16 rows of a 27 GB
   table for every token, from the SSD until free RAM holds most of it.
 - **Some of Basalt's GPU tests do not pass on 40-series cards.** [Which, and why](docs/rtx-4090.md#tests).
