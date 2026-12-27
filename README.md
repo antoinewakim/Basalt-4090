@@ -42,7 +42,7 @@ A long chat stays quick. Eight facts were hidden in each of these texts, and all
 | 989K | 133 s | 7,454 | 208 | 8 of 8 |
 
 A new message in such a chat does not read it again: in one of 444K tokens the first word comes after 0.5 s, or 1.3 s with 4,400 new tokens.
-The same three questions behind 443K tokens were answered at 192, 197 and 202 tokens/s; release 4090.4 wrote 157, 154 and 178.
+The same three questions behind 443K tokens were answered at 192, 197 and 202 tokens/s; before the work on this release it was 157, 154 and 178.
 
 ### Qwen4-35B-A3B (UD-Q4_K_XL, 1M context)
 
