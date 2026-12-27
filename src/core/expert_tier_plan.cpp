@@ -490,15 +490,20 @@ bool ExpertTier::open_base(int64_t per_layer, std::string& err) {
     }
     const bool seg = s_.lend_segment > 0 && homes_.main == 0 && nb > 0 && core::vmm::supported();
     if (seg) {
-        // The arena's tail goes first, so a lend takes the last slots of every layer in proportion to what it has: a long chat's caches
+        // The arena's tail goes first, so a lend takes the last slots of every layer in proportion to its share: a long chat's caches
         // hold theirs for good, and the layers that were given more need them as much as before. The last kLevel slots go level by
         // level: with few left the experts off the card stay even across the layers, and a prompt's staging (two layers of the most
         // off the card) stays small.
         const int64_t level = std::min<int64_t>(card_only_n_ + kLendLevel, nb / n_layers_);
-        const auto depth = [&](int32_t s) {   // slot k of a layer of n, where the layers' mean is m: level + (k - level) (m - level) / (n - level)
-            const int64_t k = k_of[(size_t) s], n = base_n(layer_of[(size_t) s]);
-            const double m = (double) nb / n_layers_;
-            return k <= level || n <= level ? (double) k : (double) level + (double) (k - level) * (m - (double) level) / (double) (n - level);
+        const double m = (double) nb / n_layers_, lv = (double) level;
+        std::vector<double> share((size_t) n_layers_);   // a layer's slots, or its part of them all by lend_weights
+        const bool own = (int) s_.lend_weights.size() == n_layers_;
+        double sum = 0;
+        for (int l = 0; own && l < n_layers_; ++l) sum += s_.lend_weights[(size_t) l];
+        for (int l = 0; l < n_layers_; ++l) share[(size_t) l] = own ? (double) nb * s_.lend_weights[(size_t) l] / sum : (double) base_n(l);
+        const auto depth = [&](int32_t s) {   // slot k of a layer of n, the layers' mean being m: level + (k - level) (m - level) / (n - level)
+            const double k = (double) k_of[(size_t) s], n = std::max(share[(size_t) layer_of[(size_t) s]], lv + 1);
+            return k <= lv ? k : lv + (k - lv) * std::max(m - lv, 1.0) / (n - lv);
         };
         std::vector<double> at((size_t) nb);
         for (int64_t s = 0; s < nb; ++s) at[(size_t) s] = depth((int32_t) s);

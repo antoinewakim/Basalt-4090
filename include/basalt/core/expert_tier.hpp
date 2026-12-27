@@ -129,6 +129,8 @@ struct ExpertTierSpec {
     /// same total), for a model whose layers miss at different rates. Empty: every layer the same, the way the first model
     /// ran them. Main card homes are always the same in every layer.
     std::vector<float> layer_weights;
+    /// The shares a lend moves the layers toward as it takes slots (layer_weights' own where empty): what a long chat's caches leave.
+    std::vector<float> lend_weights;
     /// The main card keeps its homes whatever room RAM has: for a model whose prompts stage the RAM experts on the card
     /// and never borrow its slots. False: where RAM is roomy the card holds copies only, which a long prompt borrows.
     bool keep_homes = false;

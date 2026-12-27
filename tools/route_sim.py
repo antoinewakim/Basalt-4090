@@ -17,8 +17,10 @@ from collections import defaultdict
 
 import numpy as np
 
-LAYER_WEIGHTS = [1.823, 1.84, 1.785, 1.468, 1.666, 1.47, 1.009, 0.906, 1.106, 0.606, 0.793, 0.705, 0.903, 0.746,
-                 1.013, 0.489, 0.971, 0.646, 1.116, 1.012, 0.864, 0.512, 0.608, 0.608, 0.657, 0.686, 0.871, 1.122]     # models/mistral5/pack.hpp
+LAYER_WEIGHTS = [1.412, 1.412, 1.412, 1.265, 1.353, 1.294, 1.0, 0.971, 1.088, 0.824, 0.882, 0.824, 0.912, 0.853, 1.0, 0.735, 0.971, 0.794, 1.059, 1.0,
+                 0.941, 0.735, 0.794, 0.794, 0.824, 0.824, 0.971, 1.059]     # models/mistral5/pack.hpp
+LEND_WEIGHTS = [1.823, 1.84, 1.785, 1.468, 1.666, 1.47, 1.009, 0.906, 1.106, 0.606, 0.793, 0.705, 0.903, 0.746, 1.013, 0.489, 0.971, 0.646, 1.116, 1.012,
+                0.864, 0.512, 0.608, 0.608, 0.657, 0.686, 0.871, 1.122]      # the shares in a long chat, whose caches take slots
 
 
 def windows(path: str, layers: int, k: int):
@@ -36,13 +38,17 @@ def windows(path: str, layers: int, k: int):
     return out
 
 
+LEND = False
+
+
 class Policy:
     """Use counts that halve every `half` tokens pick the victim (the oldest among the least used); an expert comes in at its
     `admit`-th miss when it is used `margin` more than the victim. `shared`: one budget for all layers instead of a share each."""
 
     def __init__(self, name, layers, experts, slots, shared=False, half=256, admit=2, margin=2, per_window=10**9):
         self.name, self.L, self.E, self.shared, self.half, self.admit, self.margin, self.cap = name, layers, experts, shared, half, admit, margin, per_window
-        w = np.array(LAYER_WEIGHTS[:layers] if layers <= len(LAYER_WEIGHTS) else [1.0] * layers)
+        table = LEND_WEIGHTS if LEND else LAYER_WEIGHTS
+        w = np.array(table[:layers] if layers <= len(table) else [1.0] * layers)
         share = np.minimum(experts, np.floor(slots * w / w.sum())).astype(int)
         self.on = np.zeros((layers, experts), bool)
         for l in range(layers):
@@ -115,7 +121,10 @@ def main():
     p.add_argument("--layers", type=int, default=28)
     p.add_argument("--k", type=int, default=10)
     p.add_argument("--warm", type=float, default=0.2, help="share of the recording that only warms the policies up")
+    p.add_argument("--lend", action="store_true", help="the shares of a long chat")
     a = p.parse_args()
+    global LEND
+    LEND = a.lend
     ws = windows(a.file, a.layers, a.k)
     mk = lambda name, **kw: Policy(name, a.layers, a.experts, a.slots, **kw)  # noqa: E731
     ps = [mk("today: a share each"), mk("one budget for all layers", shared=True), mk("shared, slower forgetting", shared=True, half=1024),
