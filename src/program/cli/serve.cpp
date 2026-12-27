@@ -7,6 +7,7 @@
 #include "basalt/platform/system.hpp"
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -60,6 +61,11 @@ int serve_subcommand(int argc, char** argv) {
         basalt::log::error("basalt", "usage: basalt serve --config FILE | MODEL.basalt [--python PY] [server args...]");
         return 2;
     }
+    // in the window, before anything else of the start looks at the PC's memory
+    (void) basalt::platform::await_closing_twins(30000, [] {
+        std::printf("[server] the model closed before is still giving its memory back: waiting for it, some 10 seconds\n");
+        std::fflush(stdout);
+    });
     ServerArgs sa;
     if (!read_server_args(argc, argv, sa)) return 2;
     const std::string exe = basalt::platform::module_path();
