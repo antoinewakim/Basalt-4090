@@ -25,7 +25,7 @@ int run(int argc, char** argv) {
     if (const auto code = cli::start(argc, argv, options, adapter)) return *code;
     basalt::program::CommonOptions& common = *options;
     // ---- a model closed a moment ago still holds its RAM and the card: measured now, this one would start in its slow layout
-    if (const int ms = basalt::platform::await_closing_twins(30000, [] { basalt::log::info("basalt", "the model closed before is giving its memory back: waiting for it"); }); ms > 0)
+    if (const int ms = basalt::platform::await_closing_twins(30000, [] { basalt::log::warn("basalt", "the model closed before is still giving its memory back: waiting for it, some 10 seconds"); }); ms > 0)
         basalt::log::info("basalt", "its memory is back after %.1f s", ms / 1000.0);
     // ---- the GPUs: chosen before any CUDA call, which then sees only them, the main card as device 0
     std::vector<basalt::program::GpuCard> chosen_cards;
