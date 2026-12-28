@@ -159,8 +159,8 @@ uint64_t Session::prompt_room_wanted(int64_t tokens) {
     return m_.tier()->closed_wanted(free_b);
 }
 
-// Before a prompt's read: other programs may hold more of the card than when the tier was sized. Below half its floor the tier gives
-// slots back up to the floor (a later reclaim takes them again once there is room), or Windows would move memory the windows use to
+// Before a prompt's read: the chat's own cells have grown (ensured), or other programs hold more of the card than when the tier was
+// sized. Below half its floor the tier gives slots back up to the floor (a later reclaim takes them again once there is room), or Windows would move memory the windows use to
 // the host, where a wide window's scratch makes it five times as slow.
 bool Session::yield_card(std::string& err) {
     core::ExpertTier* const tier = m_.tier();
@@ -178,7 +178,7 @@ bool Session::yield_card(std::string& err) {
     }
     tier->settle();
     if (tier->lend(0))
-        basalt::log::info("basalt mistral5", "other programs use more of the card (%llu MiB left): the tier gave slots back",
+        basalt::log::info("basalt mistral5", "%llu MiB of the card left (a longer chat, or other programs): the tier gave slots back",
                           (unsigned long long) (free_b >> 20));
     if (tier->tier_failed()) {
         err = "could not move the expert copies";
