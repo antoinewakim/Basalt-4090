@@ -61,11 +61,23 @@ class StartSettings(unittest.TestCase):
         self.assertNotIn("--open", self.words())
         (a, *_), = model_settings(build_parser(), ["--config", str(self.file)])
         self.assertIs(a.open, True)
+        self.assertIs(a.update_notice, True)
         text = self.file.read_text(encoding="utf-8")
         self.file.write_text(text.replace('"open": true', '"open": false'), encoding="utf-8")
         self.assertNotIn("--open", self.words())
-        self.file.write_text("".join(line for line in text.replace("8080, ", "8080  ").splitlines(True) if '"open"' not in line), encoding="utf-8")
-        self.assertTrue(self.words().endswith('.json" --open'), "a file from before the page opened by itself")
+        self.file.write_text("".join(line for line in text.replace("8080, ", "8080  ").splitlines(True) if '"open"' not in line and '"update-notice"' not in line), encoding="utf-8")
+        self.assertTrue(self.words().endswith('.json" --open --update-notice'), "a file from before there were these two")
+
+    def test_no_word_of_a_newer_version_where_the_file_says_no(self):
+        self.words()
+        text = self.file.read_text(encoding="utf-8")
+        self.file.write_text(text.replace('"update-notice": true ', '"update-notice": false'), encoding="utf-8")
+        self.assertNotIn("--update-notice", self.words())
+        (a, *_), = model_settings(build_parser(), ["--config", str(self.file)])
+        self.assertIs(a.update_notice, False)
+        # a file of 4090.5 says "open" and nothing of this one
+        self.file.write_text("".join(line for line in text.replace('"open": true, ', '"open": true  ').splitlines(True) if '"update-notice"' not in line), encoding="utf-8")
+        self.assertTrue(self.words().endswith('.json" --update-notice'))
 
     def test_a_moved_model_changes_its_path_alone(self):
         self.words()
@@ -92,7 +104,7 @@ class StartSettings(unittest.TestCase):
         self.assertEqual(self.file.read_text(encoding="utf-8"), '{ "version": 2, "models": [ }')
 
     def test_flags_where_there_can_be_no_file(self):
-        flags = "--max-context 131072 --kv int8 --vision dynamic --open"
+        flags = "--max-context 131072 --kv int8 --vision dynamic --open --update-notice"
         self.assertEqual(self.words("--alias", "me"), flags)
         self.assertEqual(self.words("--alias=me"), flags)
         self.assertFalse(self.file.exists())

@@ -35,6 +35,7 @@ MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse
         ("Qwen4-35B-A3B", "Qwen4-35B-A3B")]     # how general.name starts, and the menu's name; other models come after these
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
         "vision": 'pictures: "dynamic" or "off"'}
+ON = ("open", "update-notice")      # the server's switches that start-basalt.bat has on, unless the settings file says no
 
 
 def vector(path: str) -> str:
@@ -216,8 +217,9 @@ def config_text(model: str, values: dict) -> str:
         "    }",
         "  ],",
         '  "server": {',
-        '    "port": 8080,  // the page: http://127.0.0.1:8080',
-        '    "open": true   // open the page when the model is ready',
+        '    "port": 8080,          // the page: http://127.0.0.1:8080',
+        '    "open": true,          // open the page when the model is ready',
+        '    "update-notice": true  // a line in this window when GitHub has a newer version; false: never ask',
         "  }",
         "}", ""])
 
@@ -246,24 +248,25 @@ def config_file(model: Path) -> Path:
     return file
 
 
-def opens(file: Path) -> bool:
-    """Whether a settings file says itself if the page opens (one from before it did does not)."""
+def unsaid(file: Path) -> str:
+    """The flags for what a settings file from an older version says nothing about: whether the page opens, the line about a newer version."""
     try:
-        return "open" in (read_config(str(file)).get("server") or {})
+        said = read_config(str(file)).get("server") or {}
+        return "".join(f" --{key}" for key in ON if key not in said)
     except (ValueError, TypeError, AttributeError):
-        return True                                     # the server names what is wrong in it
+        return ""                                       # the server names what is wrong in it
 
 
 def words(model: str, given: list[str]) -> str:
-    """The settings' words, and --open where nothing says whether the page opens in the browser once the model is ready."""
+    """The settings' words, and the ON flags where nothing says whether they are wanted."""
     path = Path(os.path.abspath(model))
     if not any(g.split("=")[0] in ("--alias", "--model", "--config") for g in given):
         try:
             file = config_file(path)
-            return f'--config "{file.relative_to(ROOT)}"' + ("" if opens(file) else " --open")
+            return f'--config "{file.relative_to(ROOT)}"' + unsaid(file)
         except OSError as e:
             print(f"No settings file for this model ({e.strerror or e}): it starts with the automatic settings.", file=sys.stderr)
-    return " ".join([*(f"--{k} {v}" for k, v in settings(str(path)).items()), "--open"])
+    return " ".join([*(f"--{k} {v}" for k, v in settings(str(path)).items()), *(f"--{key}" for key in ON)])
 
 
 if __name__ == "__main__":

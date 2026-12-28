@@ -157,6 +157,9 @@ These long limits do not slow short chats down. A settings file made by an older
 **Fewer refusals (Flash-Next, optional):** if you have a control vector made for it (a small `.gguf`), put it beside the model. The start
 file then lists the model a second time, right below itself, as "abliterated". The vector is not part of this download.
 
+**Newer versions:** at the start, Basalt asks GitHub for the number of the latest release and shows one line in its window when there is a
+newer one. It sends nothing about you or your chats, and it never downloads anything. To turn it off, set `"update-notice": false`.
+
 Flags win over the file: `start-basalt.bat MODEL.basalt --port 8081`. All settings: [configuration](docs/configuration/index.md).
 
 ### If it does not start

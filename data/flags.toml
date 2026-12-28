@@ -588,6 +588,9 @@ chat-template-file.doc = {type = "path", default = "the pack's template", text =
 open.flag = {action = "switch"}
 open.help = "open the local page in the browser once the model is ready"
 open.doc = {type = "switch", default = "off", text = "Open the web page when ready."}
+update-notice.flag = {action = "switch"}
+update-notice.help = "say so in the console, once the model is ready, when GitHub has a newer Basalt-4090 release"
+update-notice.doc = {type = "switch", default = "off (on with `start-basalt.bat`)", text = "One line in the console, once the model is ready, when GitHub has a newer Basalt-4090 release. It asks github.com for the latest version's number, sends nothing about you or your chats, and downloads nothing."}
 fit-max-tokens.flag = {action = "switch", scope = "entry"}
 fit-max-tokens.help = "clamp max_tokens to the remaining context instead of rejecting the request with 400"
 fit-max-tokens.doc = {type = "switch", default = "off", text = "Clamp `max_tokens` to the remaining context instead of a 400."}

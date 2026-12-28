@@ -31,7 +31,7 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
-from serve import ROOT, service  # noqa: E402
+from serve import ROOT, service, update_notice  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_build_of, engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
@@ -839,6 +839,10 @@ def main() -> int:
         # A fast engine can finish while the registration thread prepares the tokenizer.
         if a.open:
             open_when_ready(router.front, page, now=bool(a.mock_engine or a.lazy))
+        if a.update_notice:
+            ready = threading.Event()
+            open_when_ready(router.front, "", now=bool(a.mock_engine or a.lazy), opener=lambda _: ready.set())
+            update_notice.start(ready)
         if not a.mock_engine and not a.lazy and first is not None:
             if multi or first in router.pools:
                 router.preload(first)                   # the first entry; a failed load leaves the others servable

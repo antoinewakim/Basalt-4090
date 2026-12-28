@@ -83,6 +83,7 @@ Command line `--name`; the Where column says which config block takes it.
 | `cors-origin` | server | string, repeatable | none | Let web pages from this origin call `/v1/*`. |
 | `fit-max-tokens` | entry or engine | switch | off | Clamp `max_tokens` to the remaining context instead of a 400. |
 | `open` | server | switch | off | Open the web page when ready. |
+| `update-notice` | server | switch | off (on with `start-basalt.bat`) | One line in the console, once the model is ready, when GitHub has a newer Basalt-4090 release. It asks github.com for the latest version's number, sends nothing about you or your chats, and downloads nothing. |
 | `lazy` | server | switch | off | Start unloaded; load on the first request. Drops a sidecar encoder. |
 | `idle-unload` | entry or engine | seconds | off | Unload after this long idle. Frees VRAM for other programs. |
 | `idle-sleep` | entry or engine | seconds | off | Sleep after this long idle: VRAM freed, RAM kept, wake in seconds. Linux only. [running](../running.md#sleep---idle-sleep) |

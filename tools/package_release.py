@@ -13,6 +13,7 @@ Prints the archive's path.
 from __future__ import annotations
 
 import argparse
+import io
 import re
 import subprocess
 import sys
@@ -89,6 +90,7 @@ def main() -> int:
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             for src, rel, _ in files:
                 z.write(src, f"{top}/{rel}")
+            z.writestr(f"{top}/RELEASE", a.tag + "\n")     # what --update-notice compares with
     else:
         with tarfile.open(path, "w:gz") as t:
             for src, rel, exe in files:
@@ -98,6 +100,9 @@ def main() -> int:
                 info.mode = 0o755 if exe else 0o644
                 with open(src, "rb") as f:
                     t.addfile(info, f)
+            info = tarfile.TarInfo(f"{top}/RELEASE")
+            info.size, info.mode, info.uname, info.gname = len(a.tag) + 1, 0o644, "root", "root"
+            t.addfile(info, io.BytesIO(a.tag.encode() + b"\n"))
     print(path)
     return 0
 
