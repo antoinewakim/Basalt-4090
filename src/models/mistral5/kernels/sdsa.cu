@@ -876,7 +876,9 @@ void idx_sel_next(int32_t* sel, const int32_t* pos, int top_k, void* stream) {
 }
 
 int idx_select_rows(int top_k, int64_t max_keys, size_t scratch_bytes) {
-    if (max_keys < kFuseMinKeys || top_k > kFuseList / 2 || !samp_select_fits(idx_fuse_final_kernel)) return 0;
+    if (max_keys < kFuseMinKeys || top_k > kFuseList / 2 || !samp_select_fits(idx_fuse_final_kernel) ||
+        !samp_select_fits(idx_fuse_redo_kernel))
+        return 0;
     int rows = kFuseRows;
     while (rows >= kScoreRows && fuse_scratch(nullptr, rows, max_keys).bytes > scratch_bytes) rows -= kScoreRows;
     return rows < kScoreRows ? 0 : rows;
@@ -895,13 +897,16 @@ void idx_select(const float* qf, const float* qw, const int32_t* pos, int rows, 
     const dim3 sgrid((unsigned) (S / kScoreKeys / kScoreTilesPerBlock), (unsigned) ((rows + kScoreRows - 1) / kScoreRows));
     bk::launch_pdl(idx_scores_kernel<false>, sgrid, dim3(kScoreWarps * 32), 0, st, qf, qw, (const int32_t*) z.spos, rows, top_k,
                    (const uint8_t*) z.keys, kFuseStride, z.sampled, (int64_t) S);
-    bk::launch_pdl(idx_fuse_threshold_kernel, dim3((unsigned) rows), dim3(kTopThreads), 0, st, (const float*) z.sampled, pos, S, top_k, z.thr, z.count);
+    bk::launch_pdl(idx_fuse_threshold_kernel, dim3((unsigned) rows), dim3(kTopThreads), 0, st, (const float*) z.sampled, pos, S, top_k, z.thr, z.last,
+                   z.count, z.redo);
     const int64_t tiles = (max_keys + kScoreKeys - 1) / kScoreKeys;
     const dim3 grid((unsigned) ((rows + kScoreRows - 1) / kScoreRows), (unsigned) ((tiles + kFuseTiles - 1) / kFuseTiles));
-    bk::launch_pdl(idx_fuse_scores_kernel, grid, dim3(kScoreWarps * 32), 0, st, qf, qw, pos, rows, c.idx, cs, (const uint32_t*) z.thr, z.count, z.list);
-    cudaMemsetAsync(z.locks, 0, kFuseSpare * 4, st);
-    bk::launch_pdl(idx_fuse_final_kernel, dim3((unsigned) rows), dim3(kSampThreads), kSampSmemBytes, st, qf, qw, pos, rows, top_k, c.idx, cs,
-                   (const uint32_t*) z.count, (const uint64_t*) z.list, z.locks, z.spare, ld, sel);
+    bk::launch_pdl(idx_fuse_scores_kernel, grid, dim3(kScoreWarps * 32), 0, st, qf, qw, pos, rows, c.idx, cs, (const uint32_t*) z.thr,
+                   (const uint32_t*) z.last, z.count, z.list);
+    bk::launch_pdl(idx_fuse_final_kernel, dim3((unsigned) rows), dim3(kSampThreads), kSampSmemBytes, st, pos, top_k, (const uint32_t*) z.count,
+                   (const uint64_t*) z.list, z.redo, sel);
+    bk::launch_pdl(idx_fuse_redo_kernel, dim3((unsigned) z.spare), dim3(kSampThreads), kSampSmemBytes, st, qf, qw, pos, rows, top_k, c.idx, cs,
+                   (const uint32_t*) z.redo, reinterpret_cast<float*>(z.list), ld, sel);
     check("idx_select");
 }
 

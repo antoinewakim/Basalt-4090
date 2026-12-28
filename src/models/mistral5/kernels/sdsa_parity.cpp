@@ -7,6 +7,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -65,11 +66,24 @@ std::vector<int32_t> cpu_topk_ref(const float* scores, int64_t n, int top_k) {
 
 // idx_select against idx_scores and idx_topk: a prompt chunk's rows behind a long chat, the same keys chosen. `kind` 0: keys and queries at
 // random; 1: every key the same (each row's scores all equal: the lists run over, the lowest positions win); 2: a few hundred keys that
-// score and the rest nothing (the lists fall short or run over with zeros).
+// score and the rest nothing (the lists fall short or run over with zeros); 3: a text of twelve tokens over and over; 4: nothing scores
+// where idx_select takes its sample, everything beside it does (every row is done again).
+int64_t select_sample_key(int j, int64_t n, int samples) {   // fuse_sample_key
+    const int64_t lo = (int64_t) j * n / samples, hi = (int64_t) (j + 1) * n / samples;
+    uint32_t h = (uint32_t) j * 2654435761u;
+    h ^= h >> 15, h *= 2246822519u, h ^= h >> 13;
+    return hi > lo + 1 ? lo + (int64_t) (h % (uint32_t) (hi - lo)) : lo;
+}
+void hide_from_sample(std::vector<uint8_t>& idx, int64_t keys, int rows) {
+    const int64_t n = keys - rows + 1;
+    const int samples = keys > 262144 ? 32768 : 16384;
+    for (int j = 0; j < samples; ++j) std::memset(idx.data() + (size_t) select_sample_key(j, n, samples) * kIdxCell, 0, kIdxDim);
+}
 void test_idx_select(cudaStream_t st) {
     constexpr int kH = 4, kTop = 2048;
     struct Case { int64_t keys; int rows, kind; };
-    for (const Case c : {Case{70000, 40, 0}, {70000, 200, 0}, {300000, 100, 0}, {300000, 33, 1}, {90000, 35, 2}, {500000, 64, 0}}) {
+    for (const Case c : {Case{70000, 40, 0}, {70000, 200, 0}, {300000, 100, 0}, {300000, 33, 1}, {90000, 35, 2}, {500000, 64, 0},
+                         {196672, 64, 3}, {300000, 100, 3}, {100000, 200, 4}, {300000, 70, 4}}) {
         std::vector<uint8_t> h_idx((size_t) c.keys * kIdxCell, 0);
         std::mt19937 rng(900 + (unsigned) c.keys + (unsigned) c.kind);
         for (int64_t k = 0; k < c.keys; ++k) {
@@ -79,7 +93,9 @@ void test_idx_select(cudaStream_t st) {
                 row[i] = !on ? 0 : c.kind == 1 ? 0x30 : (uint8_t) ((rng() & 1u) << 7 | (0x28 + rng() % 0x18));
             const float s = 0.0625f;
             std::memcpy(row + kIdxDim, &s, 4);
+            if (c.kind == 3 && k >= 12) std::memcpy(row, h_idx.data() + (size_t) (k % 12) * kIdxCell, kIdxDim);
         }
+        if (c.kind == 4) hide_from_sample(h_idx, c.keys, c.rows);
         SdsaCache cache{};
         cache.fmt = KvFmt::Fp8, cache.cs = 4096, cache.ics = kIdxCell, cache.idx = dev(h_idx);
         std::vector<int32_t> pos((size_t) c.rows);
@@ -107,6 +123,51 @@ void test_idx_select(cudaStream_t st) {
         expect(a == b, msg);
         if (a == b) std::printf("%s\n", msg);
         for (void* p : {(void*) cache.idx, (void*) d_pos, (void*) d_qf, (void*) d_qw, (void*) d_scr, d_top, (void*) want, (void*) got}) cudaFree(p);
+    }
+}
+
+// What idx_select costs on a prompt that repeats itself: every `period`-th key alike (0: none; -1: the sample hidden, every row done
+// again), or alike but for one code in `noise` keys of 100. Against the stored way (idx_scores and idx_topk, 32 rows at a time).
+void bench_idx_select(cudaStream_t st) {
+    constexpr int kH = 4, kTop = 2048, kR = 1024;
+    struct Case { int64_t keys; int period, noise; };
+    for (const Case c : {Case{100000, 0, 0}, {100000, 12, 0}, {100000, 12, 100}, {220000, 0, 0}, {220000, 12, 0}, {220000, 12, 100}, {220000, 40, 100}, {220000, 200, 0}, {197632, 12, 0},
+                         {220000, -1, 0}, {400000, 0, 0}, {400000, 12, 0}, {1000000, 0, 0}, {1000000, 12, 0}}) {
+        std::vector<uint8_t> h_idx((size_t) c.keys * kIdxCell, 0);
+        std::mt19937 rng(77);
+        const float s = 0.0625f;
+        for (int64_t k = 0; k < c.keys; ++k) {
+            uint8_t* row = h_idx.data() + (size_t) k * kIdxCell;
+            if (c.period > 0 && k >= c.period) std::memcpy(row, h_idx.data() + (size_t) (k % c.period) * kIdxCell, kIdxDim);
+            else for (int i = 0; i < kIdxDim; ++i) row[i] = (uint8_t) ((rng() & 1u) << 7 | (0x28 + rng() % 0x18));
+            if (c.period > 0 && k >= c.period && (int) (rng() % 100) < c.noise) row[rng() % kIdxDim] ^= 1;
+            std::memcpy(row + kIdxDim, &s, 4);
+        }
+        if (c.period < 0) hide_from_sample(h_idx, c.keys, kR);
+        SdsaCache cache{};
+        cache.fmt = KvFmt::Fp8, cache.cs = 4096, cache.ics = kIdxCell, cache.idx = dev(h_idx);
+        std::vector<int32_t> pos((size_t) kR);
+        for (int r = 0; r < kR; ++r) pos[(size_t) r] = (int32_t) (c.keys - kR + r);
+        int32_t* d_pos = dev(pos);
+        float *d_qf = dev(rnd((size_t) kR * kH * kIdxDim, -2.f, 2.f, 55)), *d_qw = dev(rnd((size_t) kR * kH, 0.1f, 1.f, 56));
+        const size_t bytes = std::max<size_t>((size_t) 32 * c.keys * 4, 96u << 20);
+        float* d_scr = zeros<float>(bytes / 4);
+        void* d_top = zeros<uint8_t>(std::max<size_t>(idx_topk_scratch_bytes(32, kTop, c.keys), 256));
+        int32_t* sel = zeros<int32_t>((size_t) kR * kTop);
+        const int most = idx_select_rows(kTop, c.keys, bytes);
+        const auto ms = [&](auto fn) {
+            fn(); ck(cudaStreamSynchronize(st), "bench warm");
+            const auto t0 = std::chrono::steady_clock::now();
+            fn(); ck(cudaStreamSynchronize(st), "bench");
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        };
+        const double fused = ms([&] { for (int r0 = 0; r0 < kR; r0 += most) idx_select(d_qf + (size_t) r0 * kH * kIdxDim, d_qw + (size_t) r0 * kH, d_pos + r0, std::min(most, kR - r0), kH, kTop, cache, c.keys, sel, d_scr, st); });
+        const double stored = ms([&] { for (int r0 = 0; r0 < kR; r0 += 32) {
+            idx_scores(d_qf + (size_t) r0 * kH * kIdxDim, d_qw + (size_t) r0 * kH, d_pos + r0, 32, kH, kTop, cache, c.keys, d_scr, c.keys, st);
+            idx_topk(d_scr, c.keys, d_pos + r0, 32, kTop, c.keys, sel, d_top, st); } });
+        std::printf("BENCH idx_select 1024 rows keys=%-6lld period=%-3d noise=%-3d  fused %8.2f ms (%d rows a call)  stored %8.2f ms\n", (long long) c.keys, c.period, c.noise, fused, most, stored);
+        std::fflush(stdout);
+        for (void* q : {(void*) cache.idx, (void*) d_pos, (void*) d_qf, (void*) d_qw, (void*) d_scr, d_top, (void*) sel}) cudaFree(q);
     }
 }
 
@@ -1030,7 +1091,8 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--panels-bench") == 0) panels_bench = true;
     }
     cudaStream_t st = nullptr; ck(cudaStreamCreate(&st), "cudaStreamCreate");
-    if (bench_rows) bench_rows_tc(st);
+    if (argc > 1 && std::strcmp(argv[1], "--select-bench") == 0) bench_idx_select(st);
+    else if (bench_rows) bench_rows_tc(st);
     else if (panels_only) { test_idx_panels_parity(st); bench_idx_panels(st); }
     else if (panels_bench) bench_idx_panels(st);
     else if (wide_only) test_idx_scores_wide(st, do_bench);
