@@ -269,6 +269,15 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     const auto floor = basalt::core::ConversationFloor::combine(
         basalt::core::ConversationFloor::exact((uint64_t) o.conversation_cache_min_free_mib << 20),
         disk.enabled() ? disk_floor : basalt::core::ConversationFloor{});
+    // RAM still holds the copy this conversation was restored from, for its next park to add to. Without room for a second
+    // one beside it, that copy goes first and the whole image is taken again: about a second, where a write from the session
+    // puts gigabytes on the disk
+    if (ram_on && conversations->peek_reuse(&session()) && !capture_admit(estimate, floor) &&
+        conversations->holds(estimate, held, warm_credit)) {
+        conversations->limit_reuse(0);
+        release_park_heap();
+        estimate -= cell_peak - std::min(cell_peak, session().cells_bytes(positions));
+    }
     // the strides go along only to the RAM tier, and only where it has room for them beside what it and the request hold:
     // not where --conversation-cache-park-mode stream writes the park from the session
     if (const size_t more = aside.bytes(); ram_on && !(disk_wants && park_prefers_stream()) &&
