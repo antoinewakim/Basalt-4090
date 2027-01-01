@@ -256,11 +256,16 @@ more. Use `--conversation-cache-page-lock off` to leave parked K/V pageable with
 
 ## Conversations on disk: `--conversation-cache-disk-mib`
 
-Off at 0. With a budget, conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder when they leave
+`start-basalt.bat` sets 30,720 MiB for Mistral 5 Nano and Qwen3.8-Flash-Next. Off at 0, the engine's own default. The files hold the
+conversations unencrypted and stay when Basalt closes; to remove them, close it and delete the folder. With a budget, 4 GiB of RAM hold
+conversations first unless `--conversation-cache-mib` says otherwise, so that small ones are not written at every switch.
+
+Conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder when they leave
 RAM, a session, or at exit. All checkpoints in each saved conversation stay on disk until eviction. Files are bound to the model and settings
 they were made with, and checked by hash; a bad file is deleted. The folder is capped by the budget (least recently used first), and a
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
-A model that goes to sleep writes its conversations first.
+A model that goes to sleep writes its conversations first. The one in use is written after a minute without a request, and at an exit with
+Ctrl+C. Closing the window ends Basalt at once: what came after the last write is read again next time.
 
 The disk budget and the write queue have separate limits. `--conversation-cache-disk-queue-mib` (default 4096)
 caps the RAM held by all queued snapshots, including the one being written. A whole snapshot must fit in the
@@ -271,8 +276,8 @@ RAM and disk space are available. The limit reserves no memory.
 Zero disables queueing. A supported session can still write directly under memory pressure as described below.
 To disable disk caching, set `--conversation-cache-disk-mib 0`. Check the log for the limit that prevented a save.
 
-Qwen3.8-Flash-Next writes a conversation whose whole image free RAM does not admit, or whose image is more than the RAM tier's whole
-budget could ever hold, to the disk tier from the session a few MiB at a time, and reads one that does not fit whole in free RAM with
+Qwen3.8-Flash-Next and Mistral 5 Nano write a conversation whose whole image free RAM does not admit, or whose image is more than the RAM tier's whole
+budget could ever hold, to the disk tier from the session a few MiB at a time, as they do in a quiet minute, and read every one with
 its K/V going from the files straight into the session: neither needs RAM for the whole conversation, only for the write buffer or the
 running states (a layer split copies whole images as before). `--conversation-cache-park-mode` chooses the route: `auto` (the default)
 is those two cases, `stream` takes it for every park the disk tier will accept so the RAM tier keeps only what streaming cannot, and
