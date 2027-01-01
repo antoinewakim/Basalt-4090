@@ -593,6 +593,13 @@ NameKind name_kind(const std::string& name, const std::string& prefix) {
     return NameKind::kOther;
 }
 
+NameKind name_kind(const std::string& name) {
+    constexpr size_t kIdentity = 16;
+    if (name.size() <= kIdentity || name[kIdentity] != '-' ||
+        name.find_first_not_of("0123456789abcdef") != kIdentity) return NameKind::kOther;
+    return name_kind(name, name.substr(0, kIdentity + 1));
+}
+
 }  // namespace conversation_store_format
 
 uint64_t conversation_store_hash(const void* data, size_t n, uint64_t seed) {

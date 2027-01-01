@@ -238,6 +238,8 @@ struct Rate {
 // Name parts: `<16 hex>-<16 hex>.bcs` a conversation, `<16 hex>-b<16 hex>.bcs` a block, `-s` a state.
 enum class NameKind { kOther, kConversation, kBlock, kState };
 NameKind name_kind(const std::string& name, const std::string& prefix);
+/// The same whichever identity the file is of: the one its name starts with.
+NameKind name_kind(const std::string& name);
 
 // What a cut at `tokens` reads: the state there (a checkpoint's ordinal, else -1: the stored live state), the
 // K/V up to it and the chain's root (the shortest checkpoint, the end of the system prompt in practice: a new chat or
@@ -301,7 +303,7 @@ struct ConversationStore::Entry {
     std::string name;                         ///< file name in the directory
     uint64_t key = 0, bytes = 0, used = 0;
     int64_t mtime = 0;                        ///< last written or read, by any process (the file's write time)
-    bool mine = true;                         ///< written under this identity (others count for the budget only)
+    bool mine = true;                         ///< written under this identity (another model's: only counted and evicted)
     bool cvec = true;
     std::vector<int32_t> ids;                 ///< live tokens
     std::vector<ConversationImageKey> imgs;   ///< live pictures

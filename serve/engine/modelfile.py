@@ -24,7 +24,10 @@ GGUF_SAMPLING = {"general.sampling.temp": "temperature", "general.sampling.top_p
                  "general.sampling.penalty_last_n": "penalty_last_n"}
 
 
-RAM_BESIDE_DISK_MIB = 4096      # the chats kept in RAM above the disk tier, while the system has RAM to spare
+# the chats kept in RAM above the disk tier, while the system has RAM to spare. A Flash-Next chat of 125K tokens takes 2.8 GiB there: with
+# room for one alone an agent and its helpers pushed each other to the SSD 194 times in an evening, each time some 0.4 GB
+RAM_BESIDE_DISK_MIB = {"qwen4exp": 10240}
+RAM_BESIDE_DISK_DEFAULT_MIB = 4096
 
 
 def cache_root() -> Path:
@@ -36,15 +39,41 @@ def cache_dir(mf: ModelFile) -> Path:
     return cache_root() / mf.sections["meta"][2].hex()[:16]
 
 
-def with_conversation_dir(words: list[str], cdir: Path) -> list[str]:
-    """`words` plus what a disk budget above zero needs and nobody named: the conversation directory (inside the model cache
-    folder `cdir`), and RAM for the chats that fit there, which are then not written to the SSD at every switch."""
+def conversations_dir() -> Path:
+    """The folder of every model's saved chats: one budget holds for all of them together."""
+    return cache_root() / "conversations"
+
+
+def gather_conversations() -> None:
+    """The chats an older version saved in a folder for each model move to the one for all (a rename: nothing is written again).
+    What they are made of goes first, so that one cut short leaves no chat without its parts there."""
+    shared = conversations_dir()
+    for old in cache_root().glob("*/conversations"):
+        try:
+            files = sorted(old.glob("*.bcs"), key=lambda f: len(f.name), reverse=True)     # blocks' and states' names are longer
+            if files:
+                shared.mkdir(parents=True, exist_ok=True)
+            for f in files:
+                f.replace(shared / f.name)
+            for left in (old / ".shared" / "lock", old / ".shared" / "writer"):
+                left.unlink(missing_ok=True)
+            for folder in (old / ".shared", old):
+                if folder.is_dir():
+                    folder.rmdir()
+        except OSError:     # open in another Basalt, or not ours to move: the next start
+            continue
+
+
+def with_conversation_dir(words: list[str], arch: str | None) -> list[str]:
+    """`words` plus what a disk budget above zero needs and nobody named: the folder of every model's saved chats, and
+    RAM for the chats that fit there, which are then not written to the SSD at every switch."""
     budget = flag_value(words, "--conversation-cache-disk-mib")
     if budget and budget.isdigit() and int(budget) > 0:
         if not flag_value(words, "--conversation-cache-dir"):
-            words = words + ["--conversation-cache-dir", str(cdir / "conversations")]
+            gather_conversations()
+            words = words + ["--conversation-cache-dir", str(conversations_dir())]
         if flag_value(words, "--conversation-cache-mib") is None:
-            words = words + ["--conversation-cache-mib", str(RAM_BESIDE_DISK_MIB)]
+            words = words + ["--conversation-cache-mib", str(RAM_BESIDE_DISK_MIB.get(arch or "", RAM_BESIDE_DISK_DEFAULT_MIB))]
     return words
 
 
@@ -112,7 +141,7 @@ def model_config(spec: ModelSpec, engine_bin: str) -> dict:
     meta = json.loads(mf.read("meta"))
     path = os.path.abspath(path)
     cdir = cache_dir(mf)
-    words = with_conversation_dir(list(spec.engine_words), cdir)
+    words = with_conversation_dir(list(spec.engine_words), (meta.get("gguf_kv") or {}).get("general.architecture"))
     args = ["--model", path]   # settings come from the engine defaults and the server
     args += words
     try:

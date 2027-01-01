@@ -39,7 +39,7 @@ MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse
 SAVED = "conversation-cache-disk-mib"
 SAVED_MIB = {"qwen4exp": 30720, "mistral5": 30720}      # qwen4exp: Flash-Next and Qwen4-35B-A3B
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
-        "vision": 'pictures: "dynamic" or "off"', SAVED: "chats saved on the SSD, in MiB; 0: none"}
+        "vision": 'pictures: "dynamic" or "off"', SAVED: "chats saved on the SSD, all models together, in MiB; 0: none"}
 ON = ("open", "update-notice")      # the server's switches that start-basalt.bat has on, unless the settings file says no
 
 
@@ -144,7 +144,7 @@ def how(path: str, title: str, vec: str) -> tuple[str, str] | int | None:
         vec = vec if got == 2 else ""
     most, said = saved_mib(path)
     if most:
-        got = pick(f"{name}: save long chats on the SSD?", [f"With saved chats: no long re-read after a switch or a restart (up to {most // 1024} GB)",
+        got = pick(f"{name}: save long chats on the SSD?", [f"With saved chats: no long re-read after a switch or a restart (up to {most // 1024} GB for all models)",
                                                              "Without saved chats"], 1 if said else 2)
         if not got:
             return got

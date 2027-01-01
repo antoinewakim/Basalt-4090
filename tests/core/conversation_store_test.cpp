@@ -168,6 +168,36 @@ void full_of_another_stores(const std::string& dir, uint64_t id) {
     remove_dir(dir);
 }
 
+// Two models' stores on one directory: the budget holds for both together. What a write evicts of the other model's is its
+// least recently used conversation with the files only that one uses; the other model's newer one, which shares the start
+// of the evicted one, still reads back. Neither finds, clears or counts as its own what the other wrote.
+void one_budget_for_two_models(const std::string& dir, uint64_t id) {
+    std::string err;
+    const auto convo = [](int32_t seed, size_t n) {
+        std::vector<int32_t> ids(n);
+        for (size_t i = 0; i < ids.size(); ++i) ids[i] = (int32_t) (i * 5 + (size_t) (i < 8192 ? 1 : seed));   // one start
+        return image(ids, {1000});
+    };
+    const SavedConversation old = convo(1, 21001), newer = convo(2, 9001), mine = convo(3, 9001);
+    {
+        Store a, b;
+        CHECK(a.open(dir, id, 1ull << 30, err) && a.write(source(old), err));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // apart in the files' times
+        CHECK(a.write(source(newer), err));
+        const uint64_t full = dir_bytes(dir);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        CHECK(b.open(dir, id ^ 1, full, err));
+        CHECK(b.stats().files == 0 && b.stats().bytes == 0 && b.stats().counted == full);
+        CHECK(!loads_whole(b, newer));
+        CHECK(b.write(source(mine), err));
+        CHECK(b.stats().evicted == 1 && dir_bytes(dir) <= full);
+        CHECK(b.clear().conversations == 1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+        CHECK(loads_whole(a, newer) && !loads_whole(a, old) && a.stats().files == 1);
+    }
+    remove_dir(dir);
+}
+
 // While another store writes, a store under its budget's pressure removes no file the write may be about to refer to, and
 // evicts no more than it would otherwise.
 void full_while_another_writes(const std::string& dir, uint64_t id) {
@@ -554,6 +584,7 @@ int main() {
     shared_by_stores(dir + "-shared", id);
     continued_by_another_store(dir + "-continued", id);
     full_of_another_stores(dir + "-full", id);
+    one_budget_for_two_models(dir + "-models", id);
     full_while_another_writes(dir + "-writing", id);
     {
         const std::string dir2 = dir + "-rows";

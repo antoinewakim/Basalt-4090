@@ -517,10 +517,11 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
 
 
 def check_models(services: list[Service], pools: dict[Service, list[Service]] | None = None) -> None:
-    """Refuse aliases that answer for two entries, and one conversation folder shared by two: each model's chats keep
-    their own budget. The model file's name is a request route too (docs/configuration/models.md), not an identity:
+    """Refuse aliases that answer for two entries, and one conversation folder named for two: each budget is then meant
+    for its own model. The model file's name is a request route too (docs/configuration/models.md), not an identity:
     several profiles of one file each have their own alias, so only the alias is checked here. ModelError names the
     last of the models given, the one that clashes with those before it."""
+    from serve.engine import modelfile
     pools = pools or {}
     seen: dict[str, Service] = {}
     folders: dict[str, str] = {}
@@ -530,7 +531,9 @@ def check_models(services: list[Service], pools: dict[Service, list[Service]] | 
         for replica in pools.get(svc, [svc]):
             args = getattr(replica.engine, "spawn", (None, []))[1]
             where = flag_value(args, "--conversation-cache-dir")
-            if where and (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" and \
+            # the one Basalt itself names is made for all models
+            if where and where != str(modelfile.conversations_dir()) and \
+                    (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" and \
                     folders.setdefault(where, svc.model) != svc.model:
                 raise ModelError(f"--config: {svc.model} and {folders[where]} share the conversation folder {where}: give each its own")
 

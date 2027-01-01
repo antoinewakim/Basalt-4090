@@ -77,7 +77,6 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
     }
     std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.mtime < b.mtime; });
     const int64_t now = basalt::platform::file_time_now();
-    const std::string prefix = hex16(identity_) + "-";
     for (const auto& f : files) {
         const std::string path = dir_ + "/" + f.name;
         if (f.name.size() > 4 && f.name.compare(f.name.size() - 4, 4, ".tmp") == 0) {
@@ -86,7 +85,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
             continue;
         }
         if (f.name.size() <= 4 || f.name.compare(f.name.size() - 4, 4, kExt) != 0) continue;
-        const NameKind nk = name_kind(f.name, prefix);
+        const NameKind nk = name_kind(f.name);   // every model's: one budget holds for the directory
         if (nk == NameKind::kBlock || nk == NameKind::kState) {   // checked when a conversation reads it
             PartFile& p = parts_[f.name];
             p.bytes = f.bytes;
@@ -100,7 +99,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
             error = "conversation store: cannot index " + dir + " (" + why + ")";
             return false;
         }
-        if (!e) {   // fail closed: a file of this identity that does not check out is removed
+        if (!e) {   // fail closed: a conversation that does not check out is removed
             basalt::log::warn("basalt serve", "conversation cache: %s dropped (%s)", f.name.c_str(), why.c_str());
             basalt::platform::remove_file(path);
             ++stats_.dropped;
@@ -142,11 +141,11 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
     e->used = ++clock_;
     e->mtime = f.mtime;
     e->mine = name_kind(f.name, hex16(identity_) + "-") == NameKind::kConversation;
-    if (!e->mine) return e;   // another identity's: counted for the budget only
+    if (name_kind(f.name) != NameKind::kConversation) return e;   // no store's name: counted for the budget only
     ReadFd rf(dir_ + "/" + f.name);
     std::vector<uint64_t> hashes;
     bool ok = rf.fd >= 0 && read_index(rf.fd, f.bytes, e->head, e->table, hashes, why) &&
-              e->head.identity == identity_ && e->head.file_kind == kConversationFile;
+              f.name.rfind(hex16(e->head.identity) + "-", 0) == 0 && e->head.file_kind == kConversationFile;
     if (ok) {
         const Section* ids = nullptr;
         const Section* imgs = nullptr;
@@ -199,8 +198,12 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::index_file(const ba
     }
     e->key = e->head.key;
     e->cvec = e->head.cvec != 0;
-    for (uint64_t k : e->blocks) e->refs.push_back(part_name(identity_, 'b', k));
-    for (uint64_t k : e->check_keys) e->refs.push_back(part_name(identity_, 's', k));
+    for (uint64_t k : e->blocks) e->refs.push_back(part_name(e->head.identity, 'b', k));
+    for (uint64_t k : e->check_keys) e->refs.push_back(part_name(e->head.identity, 's', k));
+    if (!e->mine) {   // another model's conversation is never matched: it is known by its files, and leaves with them
+        std::vector<int32_t>().swap(e->ids);
+        std::vector<ConversationImageKey>().swap(e->imgs);
+    }
     return e;
 }
 
@@ -208,12 +211,11 @@ void ConversationStore::refresh_locked() {
     refreshed_at_ = basalt::platform::file_time_now();
     std::vector<basalt::platform::DirFile> files;
     if (!basalt::platform::list_files(dir_, files)) return;
-    const std::string prefix = hex16(identity_) + "-";
     std::map<std::string, const basalt::platform::DirFile*> on_disk;
     for (const auto& f : files) {
         if (f.name.size() <= 4 || f.name.compare(f.name.size() - 4, 4, kExt) != 0) continue;
         on_disk[f.name] = &f;
-        const NameKind nk = name_kind(f.name, prefix);
+        const NameKind nk = name_kind(f.name);
         if (nk == NameKind::kBlock || nk == NameKind::kState) {
             auto [it, fresh] = parts_.try_emplace(f.name);
             if (fresh) {   // another process's
@@ -245,7 +247,7 @@ void ConversationStore::refresh_locked() {
     }
     // the conversations another process placed: indexed as open() indexes them, a bad one skipped (open() removes it)
     for (const auto& [name, f] : on_disk) {
-        const NameKind nk = name_kind(name, prefix);
+        const NameKind nk = name_kind(name);
         if (nk == NameKind::kBlock || nk == NameKind::kState) continue;
         const bool known = std::any_of(entries_.begin(), entries_.end(), [&](const auto& e) { return e->name == name; });
         // one this process dropped while a read held it open stays on disk until the read closes: not indexed again
@@ -529,7 +531,9 @@ ConversationStore::Stats ConversationStore::stats() const {
     s.bytes = 0;
     for (const auto& e : entries_)
         if (e->mine) { ++s.files; s.bytes += e->bytes; }
-    for (const auto& [n, p] : parts_) s.bytes += p.bytes;
+    const std::string prefix = hex16(identity_) + "-";
+    for (const auto& [n, p] : parts_)
+        if (n.rfind(prefix, 0) == 0) s.bytes += p.bytes;
     s.counted = counted_bytes_locked();
     s.budget = budget_;
     s.refused_budget = refused_budget_.load();

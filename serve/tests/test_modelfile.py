@@ -100,8 +100,7 @@ class Derivation(Tmp):
 
     def test_conversation_dir_follows_the_budget(self):
         path = self.build()
-        key = ModelFile(path).sections["meta"][2].hex()[:16]
-        conv = str(self.dir / "cache" / key / "conversations")
+        conv = str(self.dir / "cache" / "conversations")
 
         def args(*words):
             return modelfile.model_config(modelfile.ModelSpec(path, engine_words=tuple(words)), str(self.engine_bin))["args"]
@@ -114,6 +113,27 @@ class Derivation(Tmp):
         self.assertEqual(args("--conversation-cache-disk-mib", "5", "--conversation-cache-dir", "/x", "--conversation-cache-mib", "0"),
                          ["--model", path, "--conversation-cache-disk-mib", "5", "--conversation-cache-dir", "/x",
                           "--conversation-cache-mib", "0"])
+
+    def test_waiting_chats_get_the_ram_their_model_needs(self):
+        for arch, mib in (("qwen4exp", "10240"), ("mistral5", "4096"), (None, "4096")):
+            words = modelfile.with_conversation_dir(["--conversation-cache-disk-mib", "30720"], arch)
+            self.assertEqual(modelfile.flag_value(words, "--conversation-cache-mib"), mib)
+
+    def test_chats_of_an_older_version_move_to_the_one_folder(self):
+        root, one, two = self.dir / "cache", "a" * 16, "b" * 16
+        names = [f"{one}-{'1' * 16}.bcs", f"{one}-b{'2' * 16}.bcs", f"{two}-s{'3' * 16}.bcs"]
+        for model, name in zip((one, one, two), names):
+            (root / model / "conversations" / ".shared").mkdir(parents=True, exist_ok=True)
+            (root / model / "conversations" / name).write_text(name)
+            (root / model / "conversations" / ".shared" / "lock").touch()
+            (root / model / "engine.log").touch()
+        modelfile.with_conversation_dir(["--conversation-cache-disk-mib", "0"], None)
+        self.assertFalse((root / "conversations").exists(), "nothing moves for a start that saves none")
+        for _ in range(2):
+            modelfile.with_conversation_dir(["--conversation-cache-disk-mib", "30720"], None)
+            self.assertEqual({f.name: f.read_text() for f in (root / "conversations").iterdir()}, {n: n for n in names})
+        for model in (one, two):
+            self.assertEqual([f.name for f in (root / model).iterdir()], ["engine.log"])
 
     def test_tokenizer_is_read_from_the_sections_and_nothing_is_written(self):
         path = self.build()

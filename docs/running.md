@@ -257,12 +257,13 @@ more. Use `--conversation-cache-page-lock off` to leave parked K/V pageable with
 ## Conversations on disk: `--conversation-cache-disk-mib`
 
 `start-basalt.bat` sets 30,720 MiB for Mistral 5 Nano, Qwen3.8-Flash-Next and Qwen4-35B-A3B, unless you pick "without saved chats" in its menu. Off at 0, the engine's own default. The files hold the
-conversations unencrypted and stay when Basalt closes; to remove them, close it and delete the folder. With a budget, 4 GiB of RAM hold
-conversations first unless `--conversation-cache-mib` says otherwise, so that small ones are not written at every switch.
+conversations unencrypted and stay when Basalt closes; to remove them, close it and delete the folder. With a budget, 4 GiB of RAM (10
+GiB for the Qwen models, whose conversations are larger) hold conversations first unless `--conversation-cache-mib` says otherwise, so that
+what fits there is not written at every switch. They leave it earlier when the system runs short of RAM.
 
-Conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder when they leave
+Conversations of at least 8,192 tokens are written to `.cache/basalt/conversations` in your user folder when they leave
 RAM, a session, or at exit. All checkpoints in each saved conversation stay on disk until eviction. Files are bound to the model and settings
-they were made with, and checked by hash; a bad file is deleted. The folder is capped by the budget (least recently used first), and a
+they were made with, and checked by hash; a bad file is deleted. The folder is one for all models and capped by the budget as a whole (least recently used first, whichever model's), and a
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 A model that goes to sleep writes its conversations first. The one in use is written after a minute without a request, and at an exit with
 Ctrl+C. Closing the window ends Basalt at once: what came after the last write is read again next time.
