@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -259,6 +260,7 @@ public:
     size_t cells_bytes(int64_t positions) const override { return (size_t) positions * ((size_t) cs_ + idx_.size() * (size_t) kIdxCell); }
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    bool prefill_mixed_images() const override { return !m_.tp2(); }   // a read takes its pictures' rows along with the text
     bool streams_cells() const override { return !m_.tp2(); }   // (a tensor pair's second card would want each piece too)
     model::Result cells_source(std::vector<core::ConversationKvSource>& kv, int64_t positions) override;
     model::Result restore_cells_read(const std::vector<core::ConversationKv>& shapes, core::ConversationKvRead& kv,
@@ -363,7 +365,8 @@ private:
     void decode_own(Work& w, const MoeWeights& mw, int rows, const int32_t* ids);
     int chunk_from() const;
     /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer).
-    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int left, int64_t pos0, bool& windows, std::string& err);
+    bool prefill_step(const int32_t* tokens, std::span<const model::PrefillImageSpan> pictures, int& rows, int left, int64_t pos0,
+                      bool& windows, std::string& err);
     bool prompt_end(std::string& err);
     void window_mlp(Work& w, const Mx8& up, const Mx8& down, int rows, bool xq = false);
     void glu(Work& w, float* h, int64_t n);

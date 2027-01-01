@@ -18,23 +18,30 @@ namespace {
 constexpr int kStopEvery = 4;   // blocks between looks for a stop inside a pass
 }
 
-// Up to `rows` rows at pos0 through the prompt path (tokens, or picture rows `embeds` on the host), as many as a pass of
-// its buffers holds, `rows` set to those: the DeltaProduct states kept as they go, the MTP block's caches of the rows whose
+// Up to `rows` rows at pos0 through the prompt path (tokens; the positions of `pictures`, sorted, take the pictures' rows on the
+// host instead, their tokens all [IMG]), as many as a pass of its buffers holds, `rows` set to those: the DeltaProduct states kept as they go, the MTP block's caches of the rows whose
 // next token is known, the conversation at pos0 + rows.
-bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows, int left, int64_t pos0, bool& windows,
-                           std::string& err) {
+bool Session::prefill_step(const int32_t* tokens, std::span<const model::PrefillImageSpan> pictures, int& rows, int left, int64_t pos0,
+                           bool& windows, std::string& err) {
     const int E = g_.n_embd;
     const bool tail = rows <= chunk_from();
     if (!windows && !tail && !prompt_->begin(stream_, rows, left, windows, err)) return false;
     if (windows || tail) {
         prompt_->windows_ran();
         rows = std::min(kRows, rows);
+        const float* embeds = nullptr;   // a window is all text or all of one picture
+        for (const model::PrefillImageSpan& p : pictures) {
+            if (p.pos + p.n_rows <= pos0) continue;
+            if (p.pos <= pos0) embeds = p.rows + (size_t) (pos0 - p.pos) * E;
+            rows = (int) std::min<int64_t>(rows, (p.pos <= pos0 ? p.pos + p.n_rows : p.pos) - pos0);
+            break;
+        }
         rows = mark_.window(pos0, rows);
         if (embeds && cudaMemcpyAsync(w_.hn, embeds, (size_t) rows * E * 4, cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
             err = "cannot copy the picture's rows";
             return false;
         }
-        return forward(tokens, rows, pos0, 0, embeds ? w_.hn : nullptr, err);
+        return forward(embeds ? nullptr : tokens, rows, pos0, 0, embeds ? w_.hn : nullptr, err);
     }
     if (prompt_->sliced()) rows = left;   // its passes are planned over the whole read, not the chunks handed over at a time
     // a pass of S chunks of R rows, run block by block so that each layer's staged experts serve every chunk of it; a
@@ -54,12 +61,18 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     try {
         for (int s = 0; s < S; ++s) {
             prompt_->use(s);
-            prompt_->stage(tokens ? tokens + (size_t) s * R : nullptr, n_of(s), at(s), stream_);
-            if (embeds) {
-                cudaMemcpyAsync(w.hn, embeds + (size_t) s * R * E, (size_t) n_of(s) * E * 4, cudaMemcpyHostToDevice, stream_);
-                replicate_streams(w.hn, n_of(s), E, w.streams, stream_);
-            } else {
-                embed_streams(m_.embedding(), w.io, n_of(s), E, w.streams, stream_);
+            prompt_->stage(tokens + (size_t) s * R, n_of(s), at(s), stream_);
+            embed_streams(m_.embedding(), w.io, n_of(s), E, w.streams, stream_);
+            for (const model::PrefillImageSpan& p : pictures) {
+                const int64_t from = std::max(p.pos, at(s)), to = std::min<int64_t>(p.pos + p.n_rows, at(s) + n_of(s));
+                if (from >= to) continue;
+                const size_t row = (size_t) (from - at(s)), n = (size_t) (to - from);
+                if (cudaMemcpyAsync(w.hn + row * E, p.rows + (size_t) (from - p.pos) * E, n * E * 4, cudaMemcpyHostToDevice, stream_) !=
+                    cudaSuccess) {
+                    err = "cannot copy the pictures' rows";
+                    return false;
+                }
+                replicate_streams(w.hn + row * E, (int) n, E, w.streams + row * kStreams * E, stream_);
             }
         }
         prompt_->start(stream_);
@@ -105,7 +118,6 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             prompt_->use(s);
             const int n = n_of(s);
             const int64_t p0 = at(s);
-            const int32_t* tk = tokens ? tokens + (size_t) s * R : nullptr;
             if (S > 1) {
                 const StreamRead read{m_.readout(), m_.output_norm(), w.hn, nullptr};
                 stream_step(w.streams, nullptr, nullptr, nullptr, nullptr, g_.max_forget, &read, 1, g_.rms_eps, n, E, stream_);
@@ -115,7 +127,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             if (mark_.rows > 0)
                 keep_marked(tap_, w.hn + (size_t) (mark_.rows - 1) * E, (size_t) E * 4);
             std::vector<int32_t> next((size_t) n);
-            for (int i = 0; i < n; ++i) next[(size_t) i] = tk ? tk[i] : g_.img_token;
+            std::copy_n(tokens + (size_t) s * R, n, next.begin());
             if (p0 > 0 && mtp_next_ == p0 - 1) {   // the row before: its state is h_last_
                 cudaMemcpyAsync(ds_.w.hn, h_last_, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
                 if (!mtp_history(w_, p0 - 1, 1, next.data(), ds_.w.hn, err)) return false;
@@ -219,7 +231,18 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     };
     if (!settle(r.pos, err) || !yield_card(err)) return {model::Status::Error, "mistral5: " + err};
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
-    m_.draft_ctx(r.tokens, r.n_tokens, -1, stream_);   // the prompt's tokens the draft vocabulary lacks
+    const std::span<const model::PrefillImageSpan> pictures(r.images, r.images ? (size_t) r.n_images : 0);
+    std::vector<int32_t> mixed;   // the tokens with the pictures' rows as [IMG], whatever the request fills them with
+    if (!pictures.empty()) {
+        mixed.assign(r.tokens, r.tokens + r.n_tokens);
+        for (const model::PrefillImageSpan& p : pictures) {
+            if (!p.rows || p.n_rows < 1 || p.pos < r.pos || p.pos + p.n_rows > r.pos + r.n_tokens)
+                return {model::Status::Error, "mistral5: a picture outside the tokens it is read with"};
+            std::fill_n(mixed.begin() + (std::ptrdiff_t) (p.pos - r.pos), p.n_rows, g_.img_token);
+        }
+    }
+    const int32_t* const tokens = mixed.empty() ? r.tokens : mixed.data();
+    m_.draft_ctx(tokens, r.n_tokens, -1, stream_);   // the prompt's tokens the draft vocabulary lacks
     int done = 0;
     bool windows = false;
     // a short last piece past the window tail rides in the read's last pass as one more chunk (PromptPath::ride)
@@ -242,10 +265,10 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         int n = std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk + (passes_left == 1 ? ride : 0));
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
         if (mark_.here(at) && !take(false)) return {model::Status::Error, "mistral5: " + err};
-        if (!prefill_step(r.tokens + t0, nullptr, n, bulk, at, windows, err)) return {model::Status::Error, "mistral5: " + err};
+        if (!prefill_step(tokens + t0, pictures, n, bulk, at, windows, err)) return {model::Status::Error, "mistral5: " + err};
         if (n == 0) break;   // a stop inside the pass: its rows are not in
         if (mark_.passed(at, n) && !take(true)) return {model::Status::Error, "mistral5: " + err};
-        hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
+        hist_.insert(hist_.end(), tokens + t0, tokens + t0 + n);
         t0 += n;
         done = t0;
         if (r.progress && (n > kRows || t0 / (64 * kRows) > (t0 - n) / (64 * kRows) || t0 == r.n_tokens)) {
@@ -333,33 +356,21 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
     return {};
 }
 
-// The picture's rows read as a prompt's tokens are: chunks, a short block in windows.
-model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid,
-                                          const model::PrefillCallbacks&) {
+// A picture's rows alone, read as a prompt with nothing else in it.
+model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
+                                          const model::PrefillCallbacks& callbacks) {
     if (m_.tp2()) return {model::Status::NotImplemented, "mistral5: --gpu-mode tensor reads no picture rows"};
-    if (stale_ && pos > 0) return stale();
     if (n_rows < 1) return {model::Status::Error, "mistral5: a picture of no rows"};
-    if (pos + n_rows > m_.context()) return {model::Status::Refused, "mistral5: the prompt runs past the context"};
-    if (model::Result b = ensured(pos + n_rows); !b.ok()) return b;
-    std::string err;
-    stale_ = true;
-    if (!settle(pos, err)) return {model::Status::Error, "mistral5: " + err};
-    hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
-    const int E = g_.n_embd;
-    bool windows = false;
-    prompt_->ride(0);   // a picture's rows are chunks of their own
-    for (int t0 = 0; t0 < n_rows;) {
-        int n = std::min(PromptPath::kMaxChunk, n_rows - t0);
-        if (t0 > 0 && !settle(pos + t0, err)) return {model::Status::Error, "mistral5: " + err};
-        if (!prefill_step(nullptr, rows + (size_t) t0 * E, n, n_rows - t0, pos + t0, windows, err))
-            return {model::Status::Error, "mistral5: " + err};
-        hist_.insert(hist_.end(), (size_t) n, g_.img_token);
-        t0 += n;
-    }
-    head_rows_ = 0;
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the picture failed"};
-    stale_ = false;
-    return {};
+    const std::vector<int32_t> tokens((size_t) n_rows, g_.img_token);
+    const model::PrefillImageSpan picture{pos, rows, n_rows, grid};
+    model::PrefillRequest r;
+    static_cast<model::PrefillCallbacks&>(r) = callbacks;
+    r.tokens = tokens.data();
+    r.n_tokens = n_rows;
+    r.pos = pos;
+    r.images = &picture;
+    r.n_images = 1;
+    return prefill_chunk(r);
 }
 
 }  // namespace basalt::models::mistral5
