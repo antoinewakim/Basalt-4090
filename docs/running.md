@@ -256,7 +256,7 @@ more. Use `--conversation-cache-page-lock off` to leave parked K/V pageable with
 
 ## Conversations on disk: `--conversation-cache-disk-mib`
 
-`start-basalt.bat` sets 30,720 MiB for Mistral 5 Nano and Qwen3.8-Flash-Next, unless you pick "without saved chats" in its menu. Off at 0, the engine's own default. The files hold the
+`start-basalt.bat` sets 30,720 MiB for Mistral 5 Nano, Qwen3.8-Flash-Next and Qwen4-35B-A3B, unless you pick "without saved chats" in its menu. Off at 0, the engine's own default. The files hold the
 conversations unencrypted and stay when Basalt closes; to remove them, close it and delete the folder. With a budget, 4 GiB of RAM hold
 conversations first unless `--conversation-cache-mib` says otherwise, so that small ones are not written at every switch.
 
@@ -276,7 +276,7 @@ RAM and disk space are available. The limit reserves no memory.
 Zero disables queueing. A supported session can still write directly under memory pressure as described below.
 To disable disk caching, set `--conversation-cache-disk-mib 0`. Check the log for the limit that prevented a save.
 
-Qwen3.8-Flash-Next and Mistral 5 Nano write a conversation whose whole image free RAM does not admit, or whose image is more than the RAM tier's whole
+Qwen3.8-Flash-Next, Qwen4-35B-A3B and Mistral 5 Nano write a conversation whose whole image free RAM does not admit, or whose image is more than the RAM tier's whole
 budget could ever hold, to the disk tier from the session a few MiB at a time, as they do in a quiet minute, and read every one with
 its K/V going from the files straight into the session: neither needs RAM for the whole conversation, only for the write buffer or the
 running states (a layer split copies whole images as before). `--conversation-cache-park-mode` chooses the route: `auto` (the default)

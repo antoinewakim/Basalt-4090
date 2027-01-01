@@ -154,8 +154,8 @@ page (or open the file in Notepad), save, close Basalt and start it again. Delet
 
 These long limits do not slow short chats down. A settings file made by an older release keeps its own limit; delete it to get these.
 
-**Saved chats (Mistral 5 Nano and Flash-Next):** long chats are kept on your SSD, so switching between an agent and its helpers, or
-restarting Basalt, does not read them again from the start. Going back to a chat of 725,000 tokens takes 2 to 3 seconds instead of 85. They
+**Saved chats (all models but Muse Glimmer):** long chats are kept on your SSD, so switching between an agent and its helpers, or
+restarting Basalt, does not read them again from the start. Going back to a Mistral chat of 725,000 tokens takes 2 to 3 seconds instead of 85. They
 are in `C:\Users\YOU\.cache\basalt`, in each model's `conversations` folder, 30 GB at most per model, the oldest removed first. They stay after
 you close Basalt and are not encrypted. Delete the folder to remove them. The start file asks each
 time whether to run with or without saved chats.

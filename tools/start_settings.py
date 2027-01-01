@@ -37,7 +37,7 @@ MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse
 # the chats that wait for their turn (an agent and its helpers) are kept on the SSD and read back in a second or two instead of read again
 # from the start; the models that write a chat straight from the card, whatever RAM is free
 SAVED = "conversation-cache-disk-mib"
-SAVED_MIB = {"qwen4exp": 30720, "mistral5": 30720}
+SAVED_MIB = {"qwen4exp": 30720, "mistral5": 30720}      # qwen4exp: Flash-Next and Qwen4-35B-A3B
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
         "vision": 'pictures: "dynamic" or "off"', SAVED: "chats saved on the SSD, in MiB; 0: none"}
 ON = ("open", "update-notice")      # the server's switches that start-basalt.bat has on, unless the settings file says no
