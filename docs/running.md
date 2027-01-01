@@ -256,7 +256,7 @@ more. Use `--conversation-cache-page-lock off` to leave parked K/V pageable with
 
 ## Conversations on disk: `--conversation-cache-disk-mib`
 
-`start-basalt.bat` sets 30,720 MiB for Mistral 5 Nano and Qwen3.8-Flash-Next. Off at 0, the engine's own default. The files hold the
+`start-basalt.bat` sets 30,720 MiB for Mistral 5 Nano and Qwen3.8-Flash-Next, unless you pick "without saved chats" in its menu. Off at 0, the engine's own default. The files hold the
 conversations unencrypted and stay when Basalt closes; to remove them, close it and delete the folder. With a budget, 4 GiB of RAM hold
 conversations first unless `--conversation-cache-mib` says otherwise, so that small ones are not written at every switch.
 

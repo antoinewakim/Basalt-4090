@@ -4,8 +4,9 @@ long chats, the 8-bit KV cache where the model has one, and pictures when the fi
 that file. Flags given to start-basalt.bat come after it and win.
 
     python tools/start_settings.py MODEL.basalt [the flags given to start-basalt.bat]
-    python tools/start_settings.py --choose           asks which model to start: prints its file, "|", and the control vector to use
-                                                      with it or nothing. The questions go to stderr. Prints nothing to quit
+    python tools/start_settings.py --choose           asks which model to start and how: prints its file, "|", the MiB of SSD for its saved
+                                                      chats ("-": it saves none), "|", and the control vector to use with it or nothing.
+                                                      The questions go to stderr. Prints nothing to quit
 
 Prints the words for `basalt serve`: --config and the file, or the settings as flags where there can be no file (--alias names the model
 of a command line only; a folder that takes no files).
@@ -32,7 +33,7 @@ INT8_KV = {"qwen4exp", "qwen35", "qwen35moe", "museglimmer", "inkling2"}
 CONTEXT = {"qwen4exp": 1048576, "mistral5": 1048576, "museglimmer": 262144}
 DEFAULT_CONTEXT = 131072
 MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse Glimmer 1.5"), ("Mistral-5-Nano", "Mistral 5 Nano"),
-        ("Qwen4-35B-A3B", "Qwen4-35B-A3B")]     # how general.name starts, and the menu's name; other models come after these
+        ("Qwen4-35B-A3B", "Qwen4-35B-A3B")]     # how general.name starts, and the menu's name; other models go by their own
 # the chats that wait for their turn (an agent and its helpers) are kept on the SSD and read back in a second or two instead of read again
 # from the start; the models that write a chat straight from the card, whatever RAM is free
 SAVED = "conversation-cache-disk-mib"
@@ -74,35 +75,81 @@ def files(folder: Path, deep: int = 4) -> list[Path]:
 
 
 def choices(folder: Path) -> list[tuple[str, str, str]]:
-    """start-basalt.bat's menu: (file, what it says, control vector) in MENU's order, a Flash-Next's "abliterated" choice right below
-    it. An unfinished download has no file."""
+    """start-basalt.bat's menu, by name: (file, what it says, the control vector for its "abliterated" version). An unfinished download
+    has no file."""
     rows = []
     for f in files(folder):
-        rank, title, vec = len(MENU), f.stem, ""
+        title, vec = f.stem, ""
         done = not f.with_name(f.name + ".aria2").exists()
         try:
             name = str((json.loads(ModelFile(str(f)).read("meta")).get("gguf_kv") or {}).get("general.name") or f.stem)
-            rank, title = next(((i, t) for i, (k, t) in enumerate(MENU) if name.startswith(k)), (rank, name))
+            title = next((t for k, t in MENU if name.startswith(k)), name)
             size = settings(str(f))["max-context"] // 1024
             title = f"{title:<22}{f'{size // 1024}M' if size >= 1024 else f'{size}K'} context" if done else title
             vec = vector(str(f)) if done else ""
         except (OSError, ValueError, LookupError):      # the engine says what is wrong with it
             pass
-        rows.append((rank, f.name.lower(), str(f) if done else "", title + ("" if done else "   (download not finished)"), vec))
+        rows.append((title.lower(), f.name.lower(), str(f) if done else "", title + ("" if done else "   (download not finished)"), vec))
     rows.sort()
     twice = [t for _, _, _, t, _ in rows]
     out = []
     for _, _, path, title, vec in rows:
         if twice.count(title) > 1 and path:
             title += f"   ({Path(path).name})"
-        out.append((path, title, ""))
-        if vec:
-            out.append((path, title + ", abliterated: fewer refusals", vec))
+        out.append((path, title, vec))
     return out
 
 
 def say(text: str = "", end: str = "\n") -> None:
     print(text, end=end, file=sys.stderr, flush=True)
+
+
+def pick(question: str, answers: list[str], default: int = 1) -> int | None:
+    """The number of the answer the user picks, 0 to go back to the models; None to quit."""
+    say(f"\n  {question}\n")
+    for i, answer in enumerate(answers, 1):
+        say(f"  {i}  {answer}")
+    say("  B  Back\n")
+    while True:
+        say(f"  Your choice [{default}]: ", end="")
+        line = sys.stdin.readline()
+        given = line.strip().lower() or (str(default) if line else "q")
+        if given in ("b", "q"):
+            return 0 if given == "b" else None
+        if given.isdigit() and 1 <= int(given) <= len(answers):
+            return int(given)
+        say(f"  Type a number from 1 to {len(answers)}, or B.")
+
+
+def saved_mib(path: str) -> tuple[int, int]:
+    """(MiB of SSD for the chats of a model that can save them or 0, what its settings file says or the same)."""
+    try:
+        most = settings(path).get(SAVED, 0)
+    except (OSError, ValueError, LookupError):
+        return 0, 0
+    try:
+        said = int(read_config(str(settings_path(Path(path))))["models"][0].get(SAVED, most))
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        said = most
+    return (said or most) if most else 0, said
+
+
+def how(path: str, title: str, vec: str) -> tuple[str, str] | int | None:
+    """How to start the model: (the MiB for its saved chats or "-", the control vector or ""). 0 to go back; None to quit."""
+    name, saved = title.split("  ")[0], "-"
+    if vec:
+        got = pick(f"{name}: which version?", ["Normal", "Abliterated: fewer refusals"])
+        if not got:
+            return got
+        vec = vec if got == 2 else ""
+    most, said = saved_mib(path)
+    if most:
+        got = pick(f"{name}: save long chats on the SSD?", [f"With saved chats: no long re-read after a switch or a restart (up to {most // 1024} GB)",
+                                                             "Without saved chats"], 1 if said else 2)
+        if not got:
+            return got
+        saved = str(most if got == 1 else 0)
+    return saved, vec
 
 
 def ask_folder() -> Path | None:
@@ -125,8 +172,8 @@ def ask_folder() -> Path | None:
             return folder
 
 
-def choose() -> tuple[str, str] | None:
-    """The model to start and its control vector (or ""). The models folder beside start-basalt.bat first, else the one named last
+def choose() -> tuple[str, str, str] | None:
+    """The model to start, the MiB for its saved chats (or "-") and its control vector (or ""). The models folder beside start-basalt.bat first, else the one named last
     time, else the user is asked for one; None to quit."""
     folder, kept = ROOT / "models", FOLDER / "models-folder.txt"
     if not files(folder):
@@ -151,22 +198,25 @@ def choose() -> tuple[str, str] | None:
                 pass        # asked again next time
             continue
         say(f"\n  Basalt-4090: which model?\n  (from {folder})\n")
-        for i, (_, title, _) in enumerate(rows, 1):
-            say(f"  {i}  {title}")
+        for i, (_, title, vec) in enumerate(rows, 1):
+            say(f"  {i}  {title}" + (", normal or abliterated" if vec else ""))
         say("  F  Models in another folder\n  Q  Quit\n")
         while True:
             say("  Your choice [1]: ", end="")
             line = sys.stdin.readline()
-            pick = line.strip().lower() or ("1" if line else "q")
-            if pick == "q":
+            given = line.strip().lower() or ("1" if line else "q")
+            if given == "q":
                 return None
-            if pick == "f":
+            if given == "f":
                 asked = True
                 break
-            if pick.isdigit() and 1 <= int(pick) <= len(rows):
-                path, _, vec = rows[int(pick) - 1]
+            if given.isdigit() and 1 <= int(given) <= len(rows):
+                path, title, vec = rows[int(given) - 1]
                 if path:
-                    return path, vec
+                    got = how(path, title, vec)
+                    if got == 0:
+                        break
+                    return (path, *got) if got else None
                 say("  This download is not finished: run its command once more.")
             else:
                 say(f"  Type a number from 1 to {len(rows)}, F or Q.")
@@ -230,10 +280,14 @@ def config_text(model: str, values: dict) -> str:
         "}", ""])
 
 
+def settings_path(model: Path) -> Path:
+    return FOLDER / (re.sub(r"[^A-Za-z0-9._-]+", "_", model.stem) + ".json")     # plain letters: a batch file passes the name on
+
+
 def config_file(model: Path) -> Path:
     """The model's settings file, made when there is none. One that names the model where it no longer lies is put right; anything
     else in it is its owner's. OSError when it cannot be written."""
-    file = FOLDER / (re.sub(r"[^A-Za-z0-9._-]+", "_", model.stem) + ".json")     # plain letters: a batch file passes the name on
+    file = settings_path(model)
     inside = model.is_relative_to(ROOT)
     named = Path(os.path.relpath(model, FOLDER)).as_posix() if inside else model.as_posix()
     if not file.exists():
@@ -254,14 +308,14 @@ def config_file(model: Path) -> Path:
     return file
 
 
-def unsaid(file: Path, model: Path) -> str:
+def unsaid(file: Path, model: Path, asked: bool) -> str:
     """The flags for what a settings file from an older version says nothing about: whether the page opens, the line about a newer version,
     the chats saved on the SSD."""
     try:
         config = read_config(str(file))
         said, entry = config.get("server") or {}, config["models"][0]
         flags = "".join(f" --{key}" for key in ON if key not in said)
-        saved = 0 if SAVED in entry or len(config["models"]) > 1 else settings(str(model)).get(SAVED, 0)
+        saved = 0 if asked or SAVED in entry or len(config["models"]) > 1 else settings(str(model)).get(SAVED, 0)
         return flags + (f" --{SAVED} {saved}" if saved else "")
     except (ValueError, TypeError, AttributeError, LookupError):
         return ""                                       # the server names what is wrong in it
@@ -270,13 +324,14 @@ def unsaid(file: Path, model: Path) -> str:
 def words(model: str, given: list[str]) -> str:
     """The settings' words, and the ON flags where nothing says whether they are wanted."""
     path = Path(os.path.abspath(model))
+    asked = any(g.split("=")[0] == f"--{SAVED}" for g in given)     # the menu's answer, or the user's own flag
     if not any(g.split("=")[0] in ("--alias", "--model", "--config") for g in given):
         try:
             file = config_file(path)
-            return f'--config "{file.relative_to(ROOT)}"' + unsaid(file, path)
+            return f'--config "{file.relative_to(ROOT)}"' + unsaid(file, path, asked)
         except OSError as e:
             print(f"No settings file for this model ({e.strerror or e}): it starts with the automatic settings.", file=sys.stderr)
-    return " ".join([*(f"--{k} {v}" for k, v in settings(str(path)).items()), *(f"--{key}" for key in ON)])
+    return " ".join([*(f"--{k} {v}" for k, v in settings(str(path)).items() if not (asked and k == SAVED)), *(f"--{key}" for key in ON)])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 @echo off
-rem start-basalt.bat                      a menu of the models in models\, or in the folder you name when there are none there
+rem start-basalt.bat                      a menu of the models in models\, or in the folder you name when there are none there; then it
+rem                                       asks for the version (normal or abliterated) and for saved chats, where the model has them
 rem start-basalt.bat MODEL.basalt [...]    this model file; dropping one on this file does the same
 rem start-basalt.bat --config FILE [...]   a config file
 rem Each model has its settings in a file, settings\MODEL.json: tools\start_settings.py makes it at the first start (a long context, the
@@ -56,6 +57,7 @@ if errorlevel 1 (
 
 rem ---- what to serve
 set "VECTOR="
+set "SAVED="
 if "%~x1"==".basalt" (
   set "MODEL=%~f1"
   shift
@@ -71,9 +73,10 @@ if exist basalt_config.json (
 )
 if not exist models mkdir models
 set "MODEL="
-for /f "usebackq tokens=1,2 delims=|" %%a in (`.venv\Scripts\python.exe tools\start_settings.py --choose`) do (
+for /f "usebackq tokens=1,2,3 delims=|" %%a in (`.venv\Scripts\python.exe tools\start_settings.py --choose`) do (
   set "MODEL=%%a"
-  set "VECTOR=%%b"
+  set "SAVED=%%b"
+  set "VECTOR=%%c"
 )
 if not defined MODEL exit /b 0
 
@@ -87,6 +90,8 @@ goto :rest
 :go
 rem ---- the "abliterated" choice: the control vector beside Flash-Next (a small .gguf that makes it refuse less)
 if defined VECTOR set REST=%REST% --control-vector "%VECTOR%" --cvec-mode project --control-vector-layer-range 4 44
+rem ---- the answer about saved chats; "-": the model saves none
+if defined SAVED if not "%SAVED%"=="-" set REST=%REST% --conversation-cache-disk-mib %SAVED%
 set "SETTINGS="
 for /f "usebackq delims=" %%s in (`.venv\Scripts\python.exe tools\start_settings.py "%MODEL%"%REST%`) do set "SETTINGS=%%s"
 echo Starting %MODEL%

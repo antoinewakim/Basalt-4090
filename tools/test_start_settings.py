@@ -89,6 +89,8 @@ class StartSettings(unittest.TestCase):
         self.file.write_text(older, encoding="utf-8")
         words = self.words()
         self.assertTrue(words.endswith('.json" --conversation-cache-disk-mib 30720'), words)
+        # the menu's answer comes with the given flags and is the only word on it
+        self.assertNotIn("conversation-cache", self.words("--conversation-cache-disk-mib", "0"))
         # the flag reaches the engine beside the file, as if the file said it
         ((_, engine_words, *_),) = model_settings(build_parser(), ["--config", str(self.file), "--conversation-cache-disk-mib", "30720"])
         self.assertEqual(engine_words[engine_words.index("--conversation-cache-disk-mib") + 1], "30720")
@@ -128,7 +130,7 @@ class StartSettings(unittest.TestCase):
 
 
 class Choose(unittest.TestCase):
-    """The menu: models in models/, else in the folder named last time, else the user is asked."""
+    """The menu: models in models/, else in the folder named last time, else the user is asked; then how to start the model."""
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -139,7 +141,7 @@ class Choose(unittest.TestCase):
         file = mock.Mock(side_effect=lambda path: mock.Mock(read=lambda _: S.json.dumps(
             {"gguf_kv": {"general.name": self.names[Path(path).stem]}}).encode()))
         for name, value in (("ROOT", self.root), ("FOLDER", self.root / "settings"), ("ModelFile", file),
-                            ("settings", lambda path: dict(VALUES)), ("vector", lambda path: "v.gguf" if "flash" in path else "")):
+                            ("settings", lambda path: {k: v for k, v in VALUES.items() if k != S.SAVED or "flash" in path}), ("vector", lambda path: "v.gguf" if "flash" in path else "")):
             p = mock.patch.object(S, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -154,19 +156,30 @@ class Choose(unittest.TestCase):
         with contextlib.redirect_stderr(self.said), mock.patch.object(S.sys, "stdin", io.StringIO("".join(f"{x}\n" for x in lines))):
             return S.choose()
 
-    def test_the_menu_s_order_and_the_vector_s_line(self):
+    def test_the_menu_s_order_and_the_questions_after_it(self):
         self.models(self.root / "models", *self.names)
         self.assertEqual([t.split("  ")[0] for _, t, _ in S.choices(self.root / "models")],
-                         ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "Muse Glimmer 1.5", "Another Model"])
+                         ["Another Model", "Muse Glimmer 1.5", "Qwen3.8-Flash-Next"])
         at = str(self.root / "models" / "z-flash" / "z-flash.basalt")
-        self.assertEqual(self.choose(""), (at, ""))
-        self.assertEqual(self.choose("9", "x", "2"), (at, "v.gguf"))
-        self.assertIn("abliterated", self.said.getvalue())
-        self.assertIsNone(self.choose("q"))
+        self.assertEqual(self.choose("3", "", ""), (at, "30720", ""))
+        self.assertEqual(self.choose("9", "x", "3", "7", "2", "2"), (at, "0", "v.gguf"))
+        self.assertIn("normal or abliterated", self.said.getvalue())
+        self.assertEqual(self.choose("3", "b", "3", "2", "b", "3", "1", "1"), (at, "30720", ""))
+        for lines in (("q",), ("3", "q"), ("3", "1", "q"), ("3",), ("3", "1")):
+            self.assertIsNone(self.choose(*lines))
+        self.assertEqual(self.choose("")[1:], ("-", ""), "a model that saves no chats is not asked about them")
+
+    def test_enter_follows_the_settings_file(self):
+        self.models(self.root / "models", "z-flash")
+        (self.root / "settings").mkdir()
+        (self.root / "settings" / "z-flash.json").write_text(
+            '{"version": 2, "models": [{"model": "z-flash.basalt", "conversation-cache-disk-mib": 0}]}', encoding="utf-8")
+        self.assertEqual(self.choose("1", "1", "")[1], "0")
+        self.assertEqual(self.choose("1", "1", "1")[1], "30720")
 
     def test_the_user_is_asked_once_for_the_folder(self):
         self.models(self.far, "b-glimmer")
-        at = (str(self.far / "b-glimmer" / "b-glimmer.basalt"), "")
+        at = (str(self.far / "b-glimmer" / "b-glimmer.basalt"), "-", "")
         self.assertEqual(self.choose(str(self.top / "nowhere"), str(self.root), f'"{self.far}"', "1"), at)
         self.assertIn("There is no folder", self.said.getvalue())
         self.assertIn("There is no .basalt file in", self.said.getvalue())
