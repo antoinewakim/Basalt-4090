@@ -11,8 +11,9 @@ of RAM it runs
 
 behind an OpenAI- and Anthropic-compatible API, with a web page to chat in. All four read pictures.
 
-**New in 4090.5:** Qwen4-35B-A3B is tuned for this card, Mistral 5 Nano writes 20 to 30% faster in very long chats, Muse Glimmer reads
-pictures correctly again, and a loading model no longer holds up your other programs. [All changes](../../releases/tag/v0.11.0-4090.5).
+**New in 4090.6:** long chats are kept on your SSD, so switching between an agent and its helpers, or restarting, no longer reads them again
+(725K tokens: 2 to 3 seconds instead of 85). Qwen4-35B-A3B writes 15 to 25% faster in chats near a million tokens, and a chat with pictures is
+read faster. [All changes](../../releases/tag/v0.11.0-4090.6).
 
 <img alt="The Basalt-4090 page with Mistral 5 Nano: 390.7 tokens per second at that moment, 216.6 on average over 35 requests, in a chat of 107,040 tokens" src="docs/assets/speed/page-mistral-5-nano.webp" width="860">
 
@@ -112,7 +113,7 @@ How it was done, and the comparisons with earlier versions: [docs/rtx-4090.md](d
   | Flash-Next | 64 GB. With 32 GB a long prompt takes 10 seconds and more | 80 to 88 GB |
   | Qwen4-35B-A3B | 32 GB should do | 38 GB |
   | Muse Glimmer | 16 GB should do | 18 GB |
-- **Windows** 10 (1903+) or 11, x64. Linux should build too, but is untested here.
+- **Windows** 10 (1903+) or 11, x64. Linux has to be built from source: a user ran 4090.5 there without changes, it is untested here.
 - **[CUDA Toolkit 13](https://developer.nvidia.com/cuda-downloads).**
 - **[Python](https://www.python.org/downloads/) 3.12, 3.13 or 3.14** (or [uv](https://docs.astral.sh/uv/), which brings its own).
 - **CPU:** AVX2. AVX-512 is used when present.
@@ -157,8 +158,8 @@ These long limits do not slow short chats down. A settings file made by an older
 **Saved chats (all models but Muse Glimmer):** long chats are kept on your SSD, so switching between an agent and its helpers, or
 restarting Basalt, does not read them again from the start. Going back to a Mistral chat of 725,000 tokens takes 2 to 3 seconds instead of 85. They
 are in `C:\Users\YOU\.cache\basalt\conversations`, 30 GB at most for all models together, the oldest removed first. They stay after
-you close Basalt and are not encrypted. Delete the folder to remove them. The start file asks each
-time whether to run with or without saved chats.
+you close Basalt and are not encrypted. Delete the folder to remove them. Chats that fit wait in RAM first, so that little is written to the SSD:
+4 GB of it, 10 GB with the Qwen models. The start file asks each time whether to run with or without saved chats.
 
 **Fewer refusals (Flash-Next, optional):** if you have a control vector made for it (a small `.gguf`), put it beside the model. The start
 file then asks which version you want: normal or abliterated. The vector is not part of this download.
@@ -192,8 +193,9 @@ The short version; each with its measured effect in [docs/rtx-4090.md](docs/rtx-
   model loads, other programs' reads from the drive go first: opening one takes half a second then, not four and a half.
 - **Long chats are not read twice.** Points to resume from stay spread along the chat, so a message changed in its middle, or another thinking level,
   does not make the model read hundreds of thousands of tokens again.
-- **Mistral in very long chats.** Every token looks up the 2,048 most relevant places in the whole chat. That search now runs over keys that lie
-  side by side, with a threshold from a sample and an exact choice, and the chat's memory takes its room from the experts that are missed least.
+- **Very long chats.** Every token looks up the 2,048 most relevant places in the whole chat. That choice now takes a threshold from a sample and is
+  exact after it, for Mistral and both Qwen models. Mistral's keys lie side by side for it, and the chat's memory takes its room from the experts
+  that are missed least.
 - **Qwen4-35B-A3B's own kernels.** Its Q5_K and Q6_K experts are read on the fast prompt path, and its output head looks through 248,320 words in a
   2-bit copy first and computes only the best ones exactly.
 - **One model after another.** A start waits for the memory of the model closed just before it. Started too early, Mistral wrote 70 tokens/s
@@ -224,6 +226,7 @@ Clone to a short path: a long one breaks the CUDA compiler on Windows. It builds
 ## Contributors
 
 - **[antoinewakim](https://github.com/antoinewakim)**: author and maintainer.
+- **[gleb64](https://github.com/gleb64)**: brought over three of Basalt-Ada's fixes for several chats at once.
 - **[Claude](https://github.com/claude)** (Anthropic): contributor; wrote this fork's code through Claude Code.
 
 ## Credits
