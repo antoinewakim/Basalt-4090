@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.config import build_parser, model_settings, read_config  # noqa: E402
 from tools import start_settings as S  # noqa: E402
 
-VALUES = {"max-context": 131072, "kv": "int8", "vision": "dynamic"}
+VALUES = {"max-context": 131072, "kv": "int8", "vision": "dynamic", "conversation-cache-disk-mib": 30720}
 
 
 class StartSettings(unittest.TestCase):
@@ -79,6 +79,20 @@ class StartSettings(unittest.TestCase):
         self.file.write_text("".join(line for line in text.replace('"open": true, ', '"open": true  ').splitlines(True) if '"update-notice"' not in line), encoding="utf-8")
         self.assertTrue(self.words().endswith('.json" --update-notice'))
 
+    def test_chats_are_saved_unless_the_file_says_no(self):
+        self.assertNotIn("conversation-cache", self.words())
+        text = self.file.read_text(encoding="utf-8")
+        self.file.write_text(text.replace("30720", "0    "), encoding="utf-8")
+        self.assertNotIn("conversation-cache", self.words())
+        # a file of 4090.5 says nothing of it
+        older = "".join(line for line in text.replace('"dynamic", ', '"dynamic"  ').splitlines(True) if "conversation-cache" not in line)
+        self.file.write_text(older, encoding="utf-8")
+        words = self.words()
+        self.assertTrue(words.endswith('.json" --conversation-cache-disk-mib 30720'), words)
+        # the flag reaches the engine beside the file, as if the file said it
+        ((_, engine_words, *_),) = model_settings(build_parser(), ["--config", str(self.file), "--conversation-cache-disk-mib", "30720"])
+        self.assertEqual(engine_words[engine_words.index("--conversation-cache-disk-mib") + 1], "30720")
+
     def test_a_moved_model_changes_its_path_alone(self):
         self.words()
         before = self.file.read_text(encoding="utf-8").replace("131072", "65536")
@@ -104,7 +118,7 @@ class StartSettings(unittest.TestCase):
         self.assertEqual(self.file.read_text(encoding="utf-8"), '{ "version": 2, "models": [ }')
 
     def test_flags_where_there_can_be_no_file(self):
-        flags = "--max-context 131072 --kv int8 --vision dynamic --open --update-notice"
+        flags = "--max-context 131072 --kv int8 --vision dynamic --conversation-cache-disk-mib 30720 --open --update-notice"
         self.assertEqual(self.words("--alias", "me"), flags)
         self.assertEqual(self.words("--alias=me"), flags)
         self.assertFalse(self.file.exists())

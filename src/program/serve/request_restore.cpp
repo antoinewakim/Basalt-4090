@@ -326,7 +326,7 @@ Flow Request::restore() {
         // floor, far below what a long conversation's image needs.
         basalt::core::Admission why;
         bool admitted = runtime_.capture_admit(need, floor, &why);
-        if (!admitted) {
+        if (!admitted && !disk_kv_in_files(false)) {
             basalt::platform::ram_guard_reclaim_now();
             basalt::platform::release_free_heap();
             admitted = runtime_.capture_admit(need, floor, &why);

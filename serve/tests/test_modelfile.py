@@ -109,9 +109,11 @@ class Derivation(Tmp):
         self.assertEqual(args("--conversation-cache-disk-mib", "0"), ["--model", path, "--conversation-cache-disk-mib", "0"])
         self.assertEqual(args("--conversation-cache-dir", "/x"), ["--model", path, "--conversation-cache-dir", "/x"])
         self.assertEqual(args("--conversation-cache-disk-mib", "32768"),
-                         ["--model", path, "--conversation-cache-disk-mib", "32768", "--conversation-cache-dir", conv])
-        self.assertEqual(args("--conversation-cache-disk-mib", "5", "--conversation-cache-dir", "/x"),
-                         ["--model", path, "--conversation-cache-disk-mib", "5", "--conversation-cache-dir", "/x"])
+                         ["--model", path, "--conversation-cache-disk-mib", "32768", "--conversation-cache-dir", conv,
+                          "--conversation-cache-mib", "4096"])
+        self.assertEqual(args("--conversation-cache-disk-mib", "5", "--conversation-cache-dir", "/x", "--conversation-cache-mib", "0"),
+                         ["--model", path, "--conversation-cache-disk-mib", "5", "--conversation-cache-dir", "/x",
+                          "--conversation-cache-mib", "0"])
 
     def test_tokenizer_is_read_from_the_sections_and_nothing_is_written(self):
         path = self.build()

@@ -380,7 +380,8 @@ private:
     bool yield_admission();
     Flow slot_bind() override { rt_.set_active(slot_b); return Flow::proceed; }
     void slot_init(BSlot& sl) override;
-    bool disk_kv_in_files(bool whole) const override { return !whole && rt_.session().streams_cells(); }
+    /// Also where RAM has room for the whole image: gigabytes held for a moment push other programs' memory to the page file.
+    bool disk_kv_in_files(bool) const override { return rt_.session().streams_cells(); }
     Flow restore_image() override;
     void retain_image() override;
     void drop_stale_reuse() override { rt_.conversations->drop_reuse_unless(&rt_.session()); }

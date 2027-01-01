@@ -213,21 +213,24 @@ Flow Runtime::dispatch() {
             vram_commit_sweep();
             kv_ceiling_note();   // between requests too: the free VRAM also moves without the KV
         }
-        // idle: once no line has come for a second (a client's next turn usually comes sooner), what a crash would
-        // lose goes to disk, then the idle conversations whose time is up leave VRAM, one at a time while no line
-        // waits
+        // idle: once no line has come for a second (a client's next turn usually comes sooner), the idle conversations whose
+        // time is up leave VRAM, one at a time while no line waits. What a crash would lose goes to disk after a quiet minute
+        // (kSaveAfter): an agent's tools leave pauses of seconds after every reply, and each save writes some 50 MB to the SSD
         bool got = try_next_line(line), parking = true;
         int park_wait_ms = 0;   // >0: the wait is open only until a conversation ripens for parking, and for that long
+        constexpr auto kSaveAfter = std::chrono::seconds(60);
+        const auto idle_since = Clock::now();
+        bool unsaved = disk.enabled();
         if (!got && !asleep && expire_idle_conversations()) stats_tick(true);   // after the read: a turn already waiting keeps its KV
         if (!got && !asleep) prefault_during_idle();
         std::string pe;
-        while (!asleep && !got && (disk.enabled() || parking || park_wait_ms > 0)) {
-            const int r = next_idle_line(park_wait_ms > 0 ? park_wait_ms : 1000);
+        while (!asleep && !got && (unsaved || parking || park_wait_ms > 0)) {
+            const int r = next_idle_line(park_wait_ms > 0 && !unsaved ? park_wait_ms : 1000);
             if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
             got = r == 1;
-            while (!got && !(got = try_next_line(line)) && disk.enabled()) {
+            while (!got && !(got = try_next_line(line)) && unsaved && Clock::now() - idle_since >= kSaveAfter) {
                 const BusyScope busy_scope("spill to disk");
-                if (spill_to_disk(false, 1) == 0) break;
+                unsaved = spill_to_disk(false, 1) != 0;
             }
             if (got) break;
             shed_if_low();   // RAM fell below the guard while idle: trim now, not when the next request waits on it
@@ -245,7 +248,7 @@ Flow Runtime::dispatch() {
             // check, kept its KV until something else arrived.  A candidate that is ripe and still not taken (both
             // tiers refused it) gives no reason to stay awake: due is 0, and the wait ends.
             if (!parking) {
-                if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0) break;
+                if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0 && !unsaved) break;
             }
         }
         // with --conversation-idle-seconds the wait wakes now and then, so an abandoned conversation expires on a quiet engine

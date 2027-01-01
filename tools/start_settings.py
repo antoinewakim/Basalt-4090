@@ -33,8 +33,12 @@ CONTEXT = {"qwen4exp": 1048576, "mistral5": 1048576, "museglimmer": 262144}
 DEFAULT_CONTEXT = 131072
 MENU = [("Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"), ("Muse Glimmer 1.5", "Muse Glimmer 1.5"), ("Mistral-5-Nano", "Mistral 5 Nano"),
         ("Qwen4-35B-A3B", "Qwen4-35B-A3B")]     # how general.name starts, and the menu's name; other models come after these
+# the chats that wait for their turn (an agent and its helpers) are kept on the SSD and read back in a second or two instead of read again
+# from the start; the models that write a chat straight from the card, whatever RAM is free
+SAVED = "conversation-cache-disk-mib"
+SAVED_MIB = {"qwen4exp": 30720, "mistral5": 30720}
 SAYS = {"max-context": "longest chat, in tokens; less saves memory", "kv": "chat memory: int8 takes half of fp16",
-        "vision": 'pictures: "dynamic" or "off"'}
+        "vision": 'pictures: "dynamic" or "off"', SAVED: "chats saved on the SSD, in MiB; 0: none"}
 ON = ("open", "update-notice")      # the server's switches that start-basalt.bat has on, unless the settings file says no
 
 
@@ -195,6 +199,8 @@ def settings(path: str) -> dict:
     key = dialect_for(arch).vision_layers_key
     if kv.get(key) if key else "vision/mmproj" in mf.sections:
         out["vision"] = "dynamic"
+    if arch in SAVED_MIB:
+        out[SAVED] = SAVED_MIB[arch]
     return out
 
 
@@ -248,12 +254,16 @@ def config_file(model: Path) -> Path:
     return file
 
 
-def unsaid(file: Path) -> str:
-    """The flags for what a settings file from an older version says nothing about: whether the page opens, the line about a newer version."""
+def unsaid(file: Path, model: Path) -> str:
+    """The flags for what a settings file from an older version says nothing about: whether the page opens, the line about a newer version,
+    the chats saved on the SSD."""
     try:
-        said = read_config(str(file)).get("server") or {}
-        return "".join(f" --{key}" for key in ON if key not in said)
-    except (ValueError, TypeError, AttributeError):
+        config = read_config(str(file))
+        said, entry = config.get("server") or {}, config["models"][0]
+        flags = "".join(f" --{key}" for key in ON if key not in said)
+        saved = 0 if SAVED in entry or len(config["models"]) > 1 else settings(str(model)).get(SAVED, 0)
+        return flags + (f" --{SAVED} {saved}" if saved else "")
+    except (ValueError, TypeError, AttributeError, LookupError):
         return ""                                       # the server names what is wrong in it
 
 
@@ -263,7 +273,7 @@ def words(model: str, given: list[str]) -> str:
     if not any(g.split("=")[0] in ("--alias", "--model", "--config") for g in given):
         try:
             file = config_file(path)
-            return f'--config "{file.relative_to(ROOT)}"' + unsaid(file)
+            return f'--config "{file.relative_to(ROOT)}"' + unsaid(file, path)
         except OSError as e:
             print(f"No settings file for this model ({e.strerror or e}): it starts with the automatic settings.", file=sys.stderr)
     return " ".join([*(f"--{k} {v}" for k, v in settings(str(path)).items()), *(f"--{key}" for key in ON)])

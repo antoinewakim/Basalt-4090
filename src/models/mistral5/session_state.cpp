@@ -10,9 +10,11 @@
 #include "models/mistral5/tp_worker.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
+#include "basalt/core/conversation_stream.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 
 #include <algorithm>
@@ -399,6 +401,61 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
                 return core::device_copy(idx_[i - 1] + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;
             }))
             return {model::Status::Error, "mistral5: writing the indexer's keys back failed"};
+    return {};
+}
+
+// As save_cells, with readers of the session's own buffers in place of copies: a chat of 700K tokens (4.5 GB) goes to the disk
+// tier without its size in free RAM.
+model::Result Session::cells_source(std::vector<core::ConversationKvSource>& kv, int64_t positions) {
+    if (!streams_cells()) return {model::Status::NotImplemented, "mistral5: a tensor pair's cells are copied"};
+    if (positions < 0 || positions > backed_) return {model::Status::Error, "mistral5: positions that were never run"};
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
+    kv.clear();
+    for (size_t i = 0; i <= idx_.size(); ++i) {
+        const uint8_t* const from = i ? idx_[i - 1] : cells_;
+        core::ConversationKvSource k;
+        k.format = kCellFormat;
+        k.page_size = 1;
+        k.cells = positions;
+        k.head_dim = i ? kIdxCell : cs_;
+        k.parts[0].size = (uint64_t) positions * (uint64_t) k.head_dim;
+        k.parts[0].read = [from](uint64_t o, uint8_t* d, uint64_t n) {
+            return core::device_copy(d, from + o, (size_t) n, cudaMemcpyDeviceToHost) == cudaSuccess;
+        };
+        kv.push_back(std::move(k));
+    }
+    return {};
+}
+
+// As restore_cells, each piece copied in as the read delivers it, from the read's own threads.
+model::Result Session::restore_cells_read(const std::vector<core::ConversationKv>& shapes, core::ConversationKvRead& kv,
+                                          int64_t positions) {
+    if (!streams_cells()) return {model::Status::NotImplemented, "mistral5: a tensor pair's cells are copied"};
+    if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
+    const size_t layers = idx_.size() + 1;
+    bool same = shapes.size() == layers && kv.layers() == layers;
+    for (size_t i = 0; same && i < layers; ++i) {
+        const int64_t cell = i ? kIdxCell : cs_;
+        same = shapes[i].format == kCellFormat && shapes[i].cells == positions && shapes[i].head_dim == cell &&
+               kv.bytes(i, 0) == (uint64_t) positions * (uint64_t) cell;
+        for (int part = 1; same && part < 5; ++part) same = kv.bytes(i, part) == 0;
+    }
+    if (!same) return {model::Status::Error, "mistral5: a stored conversation has other cells"};
+    if (model::Result r = ensured(std::max<int64_t>(positions, 1)); !r.ok()) return r;
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
+    const int device = m_.device();
+    const core::ConversationKvSink sink = [&](size_t layer, int part, uint64_t o, const uint8_t* src, uint64_t n) {
+        if (layer >= layers || part != 0) return false;
+        const uint64_t size = (uint64_t) positions * (uint64_t) (layer ? kIdxCell : cs_);
+        if (o > size || n > size - o) return false;
+        core::progress_beat();   // the serve watchdog: a long chat is still arriving
+        uint8_t* const to = layer ? idx_[layer - 1] : cells_;
+        return cudaSetDevice(device) == cudaSuccess &&
+               core::device_copy(to + o, src, (size_t) n, cudaMemcpyHostToDevice) == cudaSuccess;
+    };
+    std::string err;
+    if (!kv.read(sink, err)) return {model::Status::Error, "mistral5: " + err};
+    if (cudaDeviceSynchronize() != cudaSuccess) return {model::Status::Error, "mistral5: writing the cells back failed"};
     return {};
 }
 

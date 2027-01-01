@@ -21,9 +21,10 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
         if (at_exit) disk.flush();   // one image in RAM at a time
         const int64_t positions = (int64_t) ids.size();
         const uint64_t snapshot = session().running_bytes() + session().cells_bytes(positions);
-        // RAM does not admit the image: written from the session, with no image of it in RAM; the writer's queue
-        // holds none of it, so its cap does not apply (write_streamed asks the disk tier whether it takes it)
-        if (session().streams_cells() && !capture_admit(snapshot, floor)) {
+        // where the session can: written from it, with no image of it in RAM (gigabytes that would push other programs' memory
+        // to the page file); the writer's queue holds none of it, so its cap does not apply, which a long chat's image is
+        // larger than (write_streamed asks the disk tier whether it takes it)
+        if (session().streams_cells()) {
             const auto t0 = Clock::now();
             std::string se;
             bool refused_before = false;

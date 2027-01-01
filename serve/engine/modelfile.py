@@ -24,6 +24,9 @@ GGUF_SAMPLING = {"general.sampling.temp": "temperature", "general.sampling.top_p
                  "general.sampling.penalty_last_n": "penalty_last_n"}
 
 
+RAM_BESIDE_DISK_MIB = 4096      # the chats kept in RAM above the disk tier, while the system has RAM to spare
+
+
 def cache_root() -> Path:
     return Path.home() / ".cache" / "basalt"
 
@@ -34,11 +37,14 @@ def cache_dir(mf: ModelFile) -> Path:
 
 
 def with_conversation_dir(words: list[str], cdir: Path) -> list[str]:
-    """`words` plus the default conversation directory (inside the model cache folder `cdir`) when the disk budget
-    is above zero and no directory is named."""
+    """`words` plus what a disk budget above zero needs and nobody named: the conversation directory (inside the model cache
+    folder `cdir`), and RAM for the chats that fit there, which are then not written to the SSD at every switch."""
     budget = flag_value(words, "--conversation-cache-disk-mib")
-    if budget and budget.isdigit() and int(budget) > 0 and not flag_value(words, "--conversation-cache-dir"):
-        return words + ["--conversation-cache-dir", str(cdir / "conversations")]
+    if budget and budget.isdigit() and int(budget) > 0:
+        if not flag_value(words, "--conversation-cache-dir"):
+            words = words + ["--conversation-cache-dir", str(cdir / "conversations")]
+        if flag_value(words, "--conversation-cache-mib") is None:
+            words = words + ["--conversation-cache-mib", str(RAM_BESIDE_DISK_MIB)]
     return words
 
 

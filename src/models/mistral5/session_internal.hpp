@@ -259,6 +259,10 @@ public:
     size_t cells_bytes(int64_t positions) const override { return (size_t) positions * ((size_t) cs_ + idx_.size() * (size_t) kIdxCell); }
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    bool streams_cells() const override { return !m_.tp2(); }   // (a tensor pair's second card would want each piece too)
+    model::Result cells_source(std::vector<core::ConversationKvSource>& kv, int64_t positions) override;
+    model::Result restore_cells_read(const std::vector<core::ConversationKv>& shapes, core::ConversationKvRead& kv,
+                                     int64_t positions) override;
     int batch_rows() const override { return m_.batch_rows(); }
 
     // session_mtp.cpp
