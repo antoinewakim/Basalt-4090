@@ -44,6 +44,12 @@
 #ifndef BASALT_BENCH_ENGINE
 #define BASALT_BENCH_ENGINE ""
 #endif
+#ifndef BASALT_BENCH_DEVICE
+#define BASALT_BENCH_DEVICE ""
+#endif
+#ifndef BASALT_BENCH_SOURCE_DIR
+#define BASALT_BENCH_SOURCE_DIR basalt::platform::install_root()
+#endif
 #ifndef BASALT_BENCH_FIXTURES
 #define BASALT_BENCH_FIXTURES "data/bench"
 #endif

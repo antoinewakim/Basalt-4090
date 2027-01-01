@@ -207,10 +207,15 @@ target_include_directories(basalt PRIVATE ${CMAKE_BINARY_DIR}/stamp)
 target_include_directories(basalt_bench_objects PRIVATE ${CMAKE_BINARY_DIR}/stamp ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(basalt_bench_objects PUBLIC engine_session platform warnings ${CMAKE_DL_LIBS})
 basalt_embed_manifest(basalt-bench)
+# On Windows the programs go to bin/ and find the rest beside them, so a release does not carry the folders of the PC
+# that built it.
+if(NOT WIN32)
+  target_compile_definitions(basalt_bench_objects PRIVATE
+    BASALT_BENCH_ENGINE="$<TARGET_FILE:basalt>"
+    BASALT_BENCH_DEVICE="$<TARGET_FILE:basalt-device>"
+    BASALT_BENCH_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/data/bench"
+    BASALT_BENCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
 target_compile_definitions(basalt_bench_objects PRIVATE
-  BASALT_BENCH_ENGINE="$<TARGET_FILE:basalt>"
-  BASALT_BENCH_DEVICE="$<TARGET_FILE:basalt-device>"
-  BASALT_BENCH_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/data/bench"
-  BASALT_BENCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
   BASALT_BENCH_BUILD_TYPE="$<CONFIG>"
   BASALT_BENCH_CUDA="${CMAKE_CUDA_COMPILER_VERSION}")

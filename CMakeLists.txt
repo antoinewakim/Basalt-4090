@@ -111,6 +111,15 @@ if(WIN32)
     string(APPEND CMAKE_CUDA_FLAGS " -Xcompiler=/Zc:preprocessor")
   endif()
 endif()
+# __FILE__ in an error message names the file from the checkout on, not with the folders of the PC that built it. For
+# the libraries whose CUDA sources print it.
+function(basalt_trim_paths target)
+  if(NOT MSVC)
+    return()
+  endif()
+  file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}" _native)
+  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/d1trimfile:${_native}>)
+endfunction()
 
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/cuda_host_flags.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/host_tuning.cmake)
