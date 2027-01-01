@@ -371,10 +371,30 @@ bool qsa_block_topk_cluster(const float* scores, const int32_t* steps, int64_t n
     return topk_cluster_launch(scores, steps, nq, max_blocks, cap, s, ids, stream, cluster_size, false);
 }
 
+namespace {
+// block_topk_sampled_kernel's shared memory, asked for once a device.
+bool sampled_topk_ready(int64_t max_blocks) {
+    if (max_blocks > SMP_MAX_BLOCKS) return false;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    static std::atomic<int> state[64];   // 1: ready, 2: this card cannot
+    int v = state[dev].load(std::memory_order_acquire);
+    if (v == 0) {
+        std::lock_guard<std::mutex> lk(opt_in_mutex());
+        const bool ok = cudaFuncSetAttribute(block_topk_sampled_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                             (int) smp_shared_bytes(SMP_MAX_BLOCKS)) == cudaSuccess;
+        if (!ok) (void) cudaGetLastError();
+        state[dev].store(v = ok ? 1 : 2, std::memory_order_release);
+    }
+    return v == 1;
+}
+}  // namespace
+
 void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
                     const QsaShapes& s, int32_t* ids, void* stream, int64_t active_blocks) {
-    // keys in registers when every query's blocks fit (contexts up to ~135K cells), else the same threads reading
-    // them from memory; the same ids
+    // keys in registers when every query's blocks fit (contexts up to ~135K cells), past that one read of them behind a
+    // sampled threshold (contexts up to a million cells), past that the same threads reading them from memory on every
+    // pass; the same ids
     if (nq <= 0) return;
     // a thread-block cluster of 8, 4 or 2 CTAs per query while the call fits in one active wave on this card; the same ids
     if (topk_cluster_launch(scores, steps, nq, max_blocks, cap, s, ids, stream, 0, true)) return;
@@ -389,7 +409,10 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
         basalt::log::error("basalt", "qsa_block_topk: unsupported geometry or cap");
         core::end_engine(1);
     }
-    if (reach > fit)   // past the register kernel's reach
+    if (reach > fit && sampled_topk_ready(max_blocks))
+        block_topk_sampled_kernel<<<(unsigned) nq, TK_T, (size_t) smp_shared_bytes(max_blocks), (cudaStream_t) stream>>>(
+            scores, steps, max_blocks, cap, ids);
+    else if (reach > fit)   // past the register kernel's reach
         block_topk_wide_kernel<<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     else
     if (reach <= (int64_t) TK_T * TK_PER)

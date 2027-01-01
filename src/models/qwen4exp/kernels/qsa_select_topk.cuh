@@ -1,5 +1,6 @@
 // src/models/qwen4exp/kernels/qsa_select_topk.cuh - the top-k kernels of qsa_select.cu that read each query's keys
-// once: the register kernel and the wide one for contexts past what the registers hold.
+// once: the register kernel and the wide one for contexts past what the registers hold, which qsa_select_sampled.cuh
+// falls back on.
 #pragma once
 
 #include "qsa_select_common.cuh"
@@ -171,13 +172,11 @@ __global__ void __launch_bounds__(TK_T) block_topk_reg_kernel(const float* __res
 // neighbours at a time.  The cells are emitted ascending in the order (warp, row, lane): warp w holds the `per` rows
 // of 32 consecutive blocks from block w * 32 * per.  block_topk_kernel's selection rule (radix threshold, ties to the
 // lowest index): identical ids.
-__global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __restrict__ scores,
-                                                               const int32_t* __restrict__ steps, int64_t max_blocks,
-                                                               int64_t cap, int32_t* __restrict__ ids) {
-    __shared__ int hist[TK_T / 32][256];
-    __shared__ int s_gt[TK_T / 32], s_eq[TK_T / 32];
-    __shared__ int s_digit, s_above;
-    const int64_t qi = blockIdx.x;
+// hist: [TK_T / 32][256] of shared memory; s_gt, s_eq: TK_T / 32 each.
+__device__ __forceinline__ void block_topk_wide_stage(int64_t qi, const float* __restrict__ scores,
+                                                      const int32_t* __restrict__ steps, int64_t max_blocks,
+                                                      int64_t cap, int32_t* __restrict__ ids, int (*hist)[256],
+                                                      int* s_gt, int* s_eq, int& s_digit, int& s_above) {
     const int32_t* st = steps + qi * kStepCount;
     const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid], width = st[kStepWidth];
     int32_t* out = ids + qi * cap;
@@ -272,6 +271,14 @@ __global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __re
         run_eq += __shfl_sync(0xffffffffu, pe, 31);
         run_sel += __shfl_sync(0xffffffffu, ps, 31);
     }
+}
+__global__ void __launch_bounds__(TK_T) block_topk_wide_kernel(const float* __restrict__ scores,
+                                                               const int32_t* __restrict__ steps, int64_t max_blocks,
+                                                               int64_t cap, int32_t* __restrict__ ids) {
+    __shared__ int hist[TK_T / 32][256];
+    __shared__ int s_gt[TK_T / 32], s_eq[TK_T / 32];
+    __shared__ int s_digit, s_above;
+    block_topk_wide_stage(blockIdx.x, scores, steps, max_blocks, cap, ids, hist, s_gt, s_eq, s_digit, s_above);
 }
 }  // namespace
 }  // namespace basalt::kernels
