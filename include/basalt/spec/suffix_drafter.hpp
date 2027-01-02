@@ -29,16 +29,18 @@ public:
     static constexpr int WAYS = 8;
     static constexpr int LONG_ORDER = 8;
 
-    /// Only extend copies: a greedy request's, or a sampled one's while it `copies`. Other sampled text tends to diverge
-    /// early, leaving most of a wide verification unused. Keep the regular window at a short tail or under a grammar.
-    static constexpr int lookup_rows(int neural, int lookup, int64_t room, bool greedy, bool constrained) {
-        if (!greedy || constrained || room <= neural) return neural;
+    /// The rows a copy may fill. A greedy, unconstrained one takes the verifier's whole width. A sampled continuation, or
+    /// one under a grammar, tends to diverge earlier, leaving most of a wide verification unused: it goes as wide as
+    /// `wide_cap`, the width its own copies have earned (WideCopy, draft_policy.hpp; 0: the regular window). Keep the
+    /// regular window at a short tail.
+    static constexpr int lookup_rows(int neural, int lookup, int64_t room, bool greedy, bool constrained, int wide_cap = 0) {
+        if (room <= neural) return neural;
+        if (!greedy || constrained) {
+            if (wide_cap <= neural || lookup <= neural) return neural;
+            if (wide_cap < lookup) lookup = wide_cap;
+        }
         return room < lookup ? (int) room : lookup;
     }
-
-    /// Whether a sampled request is copying: a long match behind its tail, and a policy that keeps nearly every draft of
-    /// such matches (DraftPolicy::lookup_rate). Every row draws its own token either way, so the width changes no output.
-    static constexpr bool copies(int match, double rate) { return match >= 2 * LONG_ORDER && rate >= 0.90; }
 
     /// The proposals that let a lookup window replace a drafter's launch: the window's own room (window - 1 tokens) up
     /// to the drafter's fill cap. The cap is LONG_ORDER unless the model raises it (ModelSession::lookup_fill_cap): a
