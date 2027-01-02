@@ -226,7 +226,8 @@ Clone to a short path: a long one breaks the CUDA compiler on Windows. It builds
 ## Contributors
 
 - **[antoinewakim](https://github.com/antoinewakim)**: author and maintainer.
-- **[gleb64](https://github.com/gleb64)**: brought over three of Basalt-Ada's fixes for several chats at once.
+- **[gleb64](https://github.com/gleb64)**: brought over three of Basalt-Ada's fixes for several chats at once ([#2](../../pull/2)).
+- **[ppgsew](https://github.com/ppgsew)**: the report and logs behind the repeated-text fix in 4090.6 ([#3](../../issues/3)).
 - **[Claude](https://github.com/claude)** (Anthropic): contributor; wrote this fork's code through Claude Code.
 
 ## Credits
@@ -237,7 +238,9 @@ Nearly all of this is other people's work:
   (MIT): the engine. If you like it, [support its author](https://github.com/sponsors/jesdga95).
 - **[Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada)** by [KurrynDev13](https://github.com/KurrynDev13) and contributors (MIT): the
   40-series port this version is built on. [Support its author](https://github.com/sponsors/KurrynDev13). Mistral 5 Nano's short prompts
-  started from work by Antti Puurula and Jérémy Christillin there.
+  started from work by Antti Puurula and Jérémy Christillin there. The fixes for several chats at once in 4090.6 are by
+  [hagudelom](https://github.com/hagudelom), [Daniel Tillett](https://github.com/DanielTillett) and
+  [Antti Puurula](https://github.com/anttttti).
 - **[Strata](https://github.com/Niko1221/Strata)** (MIT): the project Basalt started from.
 - **[Infernix](https://github.com/Wallawalla47/Infernix)** (Ian Ranson and contributors, Apache-2.0),
   **[ggml / llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT) and **[NInfer](https://github.com/Neroued/ninfer)** (Neroued and
